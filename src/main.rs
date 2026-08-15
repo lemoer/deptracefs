@@ -47,7 +47,7 @@ struct Args {
     common_args: CommonArgs,
 }
 
-const TTL: Duration = Duration::from_secs(1); // 1 second
+const TTL: Duration = Duration::ZERO; // 1 second
 
 const HELLO_DIR_ATTR: FileAttr = FileAttr {
     ino: INodeNo::ROOT,
