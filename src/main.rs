@@ -170,18 +170,68 @@ fn stat_to_fuser_stat(fuse_ino: &INodeNo, stat: &stat::FileStat) -> FileAttr {
 const LOWER_PATH: &str = "/tmp/lower";
 const MAX_STATIC_FUSE_ENTRIES: u64 = 1000;
 
-struct InodeMapping {
+struct InodeMappingData {
     lower_to_fuse: HashMap<LowerId, INodeNo>,
     fuse_to_lower: HashMap<INodeNo, LowerId>,
     fuse_to_lower_fd: HashMap<INodeNo, OwnedFd>,
     next_fuse_ino: u64,
 }
 
+struct InodeMapping(Mutex<InodeMappingData>);
+
+impl InodeMapping {
+
+    fn maybe_with_fd<F, R>(&self, fuse_ino: INodeNo, f: F) -> Option<R>
+    where
+        F: FnOnce(&OwnedFd) -> R,
+    {
+        let mapping = self.0.lock().unwrap();
+        let lower_fd = mapping.fuse_to_lower_fd.get(&fuse_ino)?;
+        Some(f(lower_fd))
+    }
+
+    fn fuse_to_lower(&self, fuse_ino: INodeNo) -> Option<LowerId> {
+        let mapping = self.0.lock().unwrap();
+        mapping.fuse_to_lower.get(&fuse_ino).cloned()
+    }
+
+    fn lower_to_fuse(&self, lower_id: &LowerId) -> Option<INodeNo> {
+        let mapping = self.0.lock().unwrap();
+        return mapping.lower_to_fuse.get(lower_id).cloned();
+    }
+
+    fn insert_from_parent_and_filename(&self, lower_id: LowerId, dir_fd: &OwnedFd, filename: &str) -> Result<INodeNo, nix::errno::Errno> {
+        let maybe_fd = nix::fcntl::openat(
+            dir_fd.as_fd(),
+            filename,
+            OFlag::O_PATH | OFlag::O_CLOEXEC,
+            Mode::empty()
+        );
+
+        let Ok(fd) = maybe_fd else {
+            return Err(maybe_fd.unwrap_err());
+        };
+
+        Ok(self.insert_fd(lower_id, fd))
+    }
+
+    fn insert_fd(&self, lower_id: LowerId, fd: OwnedFd) -> INodeNo {
+        let mut mapping = self.0.lock().unwrap();
+
+        let new_fuse_ino = INodeNo(mapping.next_fuse_ino);
+        mapping.next_fuse_ino += 1;
+        mapping.lower_to_fuse.insert(lower_id.clone(), new_fuse_ino);
+        mapping.fuse_to_lower.insert(new_fuse_ino, lower_id.clone());
+        mapping.fuse_to_lower_fd.insert(new_fuse_ino, fd);
+        new_fuse_ino
+    }
+}
+
 struct HelloFS {
     reads_per_thread: Vec<AtomicU64>,
     next_thread_index: AtomicUsize,
 
-    inode_mapping: Mutex<InodeMapping>,
+    inode_mapping: InodeMapping,
 }
 
 impl HelloFS {
@@ -194,34 +244,6 @@ impl HelloFS {
             content.push_str(&format!("{:020}\n", count.load(Ordering::Relaxed)));
         }
         content
-    }
-
-    fn fuse_to_lower(&self, fuse_ino: INodeNo) -> Option<LowerId> {
-        let mapping = self.inode_mapping.lock().unwrap();
-        mapping.fuse_to_lower.get(&fuse_ino).cloned()
-    }
-
-    fn get_lower_id(&self, path: &str) -> Option<LowerId> {
-        let metadata = nix::sys::stat::stat(path).ok()?;
-        let dev = metadata.st_dev;
-        let ino = metadata.st_ino;
-        Some(LowerId { dev, ino })
-    }
-
-    fn insert_mapping(&self, lower_id: LowerId, fd: OwnedFd) -> INodeNo {
-        let mut mapping = self.inode_mapping.lock().unwrap();
-
-        let new_fuse_ino = INodeNo(mapping.next_fuse_ino);
-        mapping.next_fuse_ino += 1;
-        mapping.lower_to_fuse.insert(lower_id.clone(), new_fuse_ino);
-        mapping.fuse_to_lower.insert(new_fuse_ino, lower_id.clone());
-        mapping.fuse_to_lower_fd.insert(new_fuse_ino, fd);
-        new_fuse_ino
-    }
-
-    fn lower_to_fuse(&self, lower_id: &LowerId) -> Option<INodeNo> {
-        let mapping = self.inode_mapping.lock().unwrap();
-        return mapping.lower_to_fuse.get(lower_id).cloned();
     }
 
     fn maybe_readdir_test(
@@ -281,26 +303,22 @@ impl HelloFS {
             };
 
             let lower_id = LowerId::from_stat_result(&stat_result);
-            let maybe_fuse_ino = self.lower_to_fuse(&lower_id);
+            let maybe_fuse_ino = self.inode_mapping.lower_to_fuse(&lower_id);
 
             let fuse_ino = match maybe_fuse_ino {
                 Some(fuse_ino) => fuse_ino,
                 None => {
-                    // Seems like we have not seen this file before, 
-                    // let's open it and insert a new mapping
-                    let maybe_fd = nix::fcntl::openat(
-                        dir_fd.as_fd(),
-                        filename.as_ref(),
-                        OFlag::O_PATH | OFlag::O_CLOEXEC,
-                        Mode::empty()
-                    );
+                    let maybe_ino = 
+                        self.inode_mapping.insert_from_parent_and_filename(
+                            lower_id, &dir_fd, filename.as_ref());
 
-                    let Ok(fd) = maybe_fd else {
-                        println!("Failed to open entry: {}", filename);
-                        continue;
-                    };
-
-                    self.insert_mapping(lower_id, fd)
+                    match maybe_ino {
+                        Ok(fuse_ino) => fuse_ino,
+                        Err(_) => {
+                            println!("Failed to generate fuse inode for entry: {}", filename);
+                            continue;
+                        }
+                    }
                 }
             };
             
@@ -433,18 +451,22 @@ fn main() {
     let mut cfg = args.common_args.config();
     cfg.mount_options
         .extend([MountOption::RO, MountOption::FSName("hello".to_string())]);
+
+    let inode_mapping = InodeMapping(Mutex::new(InodeMappingData {
+        lower_to_fuse: HashMap::new(),
+        fuse_to_lower: HashMap::new(),
+        fuse_to_lower_fd: HashMap::new(),
+        next_fuse_ino: MAX_STATIC_FUSE_ENTRIES,
+    }));
+
     let fs = HelloFS {
         reads_per_thread: (0..args.common_args.n_threads)
             .map(|_| AtomicU64::new(0))
             .collect(),
         next_thread_index: AtomicUsize::new(0),
 
-        inode_mapping: Mutex::new(InodeMapping {
-            lower_to_fuse: HashMap::new(),
-            fuse_to_lower: HashMap::new(),
-            fuse_to_lower_fd: HashMap::new(),
-            next_fuse_ino: MAX_STATIC_FUSE_ENTRIES,
-        }),
+        inode_mapping: inode_mapping
     };
+
     fuser::mount(fs, &args.common_args.mount_point, &cfg).unwrap();
 }
