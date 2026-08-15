@@ -324,6 +324,7 @@ dependencies = [
  "clap",
  "env_logger",
  "fuser",
+ "nix",
 ]
 
 [[package]]

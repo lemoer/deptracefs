@@ -1,6 +1,10 @@
 mod common;
 
+use std::os::fd::AsFd;
+use std::sync::Mutex;
+
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::AtomicUsize;
@@ -23,6 +27,11 @@ use fuser::ReplyData;
 use fuser::ReplyDirectory;
 use fuser::ReplyEntry;
 use fuser::Request;
+
+use nix::sys::stat;
+use nix::dir::Dir;
+use nix::fcntl::OFlag;
+use nix::sys::stat::Mode;
 
 use crate::common::args::CommonArgs;
 
@@ -113,9 +122,26 @@ const STATS_PER_THREAD_ATTR: FileAttr = FileAttr {
     blksize: 512,
 };
 
+#[derive(Eq, Hash, PartialEq, Clone)]
+struct LowerId {
+    dev: u64,
+    ino: u64,
+}
+
+const LOWER_PATH: &str = "/tmp/lower";
+const MAX_STATIC_FUSE_ENTRIES: u64 = 1000;
+
+struct InodeMapping {
+    lower_to_fuse: HashMap<LowerId, INodeNo>,
+    fuse_to_lower: HashMap<INodeNo, LowerId>,
+    next_fuse_ino: u64,
+}
+
 struct HelloFS {
     reads_per_thread: Vec<AtomicU64>,
     next_thread_index: AtomicUsize,
+
+    inode_mapping: Mutex<InodeMapping>,
 }
 
 impl HelloFS {
@@ -129,6 +155,130 @@ impl HelloFS {
         }
         content
     }
+
+    fn fuse_to_lower(&self, fuse_ino: INodeNo) -> Option<LowerId> {
+        let mapping = self.inode_mapping.lock().unwrap();
+        mapping.fuse_to_lower.get(&fuse_ino).cloned()
+    }
+
+    fn get_lower_id(&self, path: &str) -> Option<LowerId> {
+        let metadata = nix::sys::stat::stat(path).ok()?;
+        let dev = metadata.st_dev;
+        let ino = metadata.st_ino;
+        Some(LowerId { dev, ino })
+    }
+
+    fn lower_to_fuse(&self, lower_id: &LowerId) -> INodeNo {
+        let mut mapping = self.inode_mapping.lock().unwrap();
+
+        if let Some(&fuse_ino) = mapping.lower_to_fuse.get(lower_id) {
+            return fuse_ino;
+        }
+
+        let new_fuse_ino = INodeNo(mapping.next_fuse_ino);
+        mapping.next_fuse_ino += 1;
+        mapping.lower_to_fuse.insert(lower_id.clone(), new_fuse_ino);
+        mapping.fuse_to_lower.insert(new_fuse_ino, lower_id.clone());
+        new_fuse_ino
+    }
+
+    fn maybe_readdir_test(
+        &self,
+        _req: &Request,
+        ino: INodeNo,
+        _fh: FileHandle,
+        offset: u64,
+        reply: &mut ReplyDirectory,
+    ) -> bool {
+        if u64::from(ino) != 4 {
+            return false;
+        }
+
+        let mut offset_of_next_entry = offset + 1;
+
+        if offset < 2 {
+            let entries = vec![
+                (4, FileType::Directory, "."),
+                (1, FileType::Directory, ".."),
+            ];
+
+            for (i, entry) in entries.into_iter().enumerate().skip(offset as usize) {
+                if reply.add(INodeNo(entry.0), offset_of_next_entry, entry.1, entry.2) {
+                    break;
+                }
+                offset_of_next_entry += 1;
+            }
+        }
+
+        let mut cwd = Dir::open(
+            LOWER_PATH,
+            OFlag::O_RDONLY | OFlag::O_CLOEXEC,
+            Mode::empty()
+        ).unwrap();
+        let dir_fd = nix::unistd::dup(cwd.as_fd()).unwrap();
+
+        // Skip the first two entries (".", "..") a few lines ahead
+        // if offset is 0 or 1
+        for res_entry in cwd.iter().skip(offset as usize) {
+            let entry = res_entry.unwrap();
+            let filename = entry.file_name().to_string_lossy();
+
+            if filename == "." || filename == ".." {
+                continue;
+            }
+
+            let maybe_stat_result = nix::sys::stat::fstatat(
+                dir_fd.as_fd(),
+                filename.as_ref(),
+                nix::fcntl::AtFlags::empty()
+            );
+
+            let Ok(stat_result) = maybe_stat_result else {
+                println!("Failed to stat entry: {}", filename);
+                continue;
+            };
+
+            let fuser_stat = self.lower_stat_to_fuser_stat(&stat_result);
+
+            if reply.add(fuser_stat.ino, offset_of_next_entry as u64,
+                         fuser_stat.kind, filename.as_ref()) {
+                break;
+            }
+            offset_of_next_entry += 1;
+
+            println!("File name: {}", entry.file_name().to_string_lossy());
+        }
+
+        true
+    }
+
+    fn lower_stat_to_fuser_stat(&self, stat: &stat::FileStat) -> FileAttr {
+        let ino = self.lower_to_fuse(&LowerId { dev: stat.st_dev, ino: stat.st_ino });
+
+        FileAttr {
+            ino: ino.clone(),
+            size: stat.st_size as u64,
+            blocks: stat.st_blocks as u64,
+            atime: UNIX_EPOCH + Duration::from_secs(stat.st_atime as u64),
+            mtime: UNIX_EPOCH + Duration::from_secs(stat.st_mtime as u64),
+            ctime: UNIX_EPOCH + Duration::from_secs(stat.st_ctime as u64),
+            crtime: UNIX_EPOCH, // Not available in nix::sys::stat::FileStat
+            kind: match stat.st_mode & 0o170000 {
+                0o040000 => FileType::Directory,
+                0o100000 => FileType::RegularFile,
+                0o120000 => FileType::Symlink,
+                _ => FileType::RegularFile, // Default to regular file for other types
+            },
+            perm: (stat.st_mode & 0o7777) as u16,
+            nlink: stat.st_nlink as u32,
+            uid: stat.st_uid,
+            gid: stat.st_gid,
+            rdev: stat.st_rdev as u32,
+            flags: 0, // Not available in nix::sys::stat::FileStat
+            blksize: stat.st_blksize as u32,
+        }
+    }
+
 }
 
 impl Filesystem for HelloFS {
@@ -209,6 +359,11 @@ impl Filesystem for HelloFS {
         offset: u64,
         mut reply: ReplyDirectory,
     ) {
+        if self.maybe_readdir_test(_req, ino, _fh, offset, &mut reply) {
+            reply.ok();
+            return;
+        }
+
         if u64::from(ino) != 1 {
             reply.error(Errno::ENOENT);
             return;
@@ -244,6 +399,12 @@ fn main() {
             .map(|_| AtomicU64::new(0))
             .collect(),
         next_thread_index: AtomicUsize::new(0),
+
+        inode_mapping: Mutex::new(InodeMapping {
+            lower_to_fuse: HashMap::new(),
+            fuse_to_lower: HashMap::new(),
+            next_fuse_ino: MAX_STATIC_FUSE_ENTRIES,
+        }),
     };
     fuser::mount(fs, &args.common_args.mount_point, &cfg).unwrap();
 }
