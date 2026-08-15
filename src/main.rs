@@ -33,6 +33,8 @@ use nix::sys::stat;
 use nix::dir::Dir;
 use nix::fcntl::OFlag;
 use nix::sys::stat::Mode;
+use nix::sys::stat::fstat;
+use nix::sys::stat::fstatat;
 
 use crate::common::args::CommonArgs;
 
@@ -232,6 +234,7 @@ struct HelloFS {
     next_thread_index: AtomicUsize,
 
     inode_mapping: InodeMapping,
+    main_ino: INodeNo,
 }
 
 impl HelloFS {
@@ -254,7 +257,7 @@ impl HelloFS {
         offset: u64,
         reply: &mut ReplyDirectory,
     ) -> bool {
-        if u64::from(ino) != 4 {
+        if ino != self.main_ino {
             return false;
         }
 
@@ -262,7 +265,7 @@ impl HelloFS {
 
         if offset < 2 {
             let entries = vec![
-                (4, FileType::Directory, "."),
+                (self.main_ino.0, FileType::Directory, "."),
                 (1, FileType::Directory, ".."),
             ];
 
@@ -349,13 +352,32 @@ impl Filesystem for HelloFS {
             // Must use zero TTL, otherwise previous size is cached.
             reply.entry(&Duration::ZERO, &attr, fuser::Generation(0));
         } else if u64::from(parent) == 1 && name.to_str() == Some("test") {
-            reply.entry(&TTL, &TEST_DIR_ATTR, fuser::Generation(0));
+            let res = self.inode_mapping.maybe_with_fd(self.main_ino, |fd| {
+                nix::sys::stat::fstat(fd)
+            });
+
+            let stat_result = res.expect(
+                "Bug: The main dir inode should always be known.");
+
+            let Ok(stat) = stat_result else {
+                reply.error(Errno::ENOENT);
+                return;
+            };
+
+            let fuser_stat = stat_to_fuser_stat(&self.main_ino, &stat);
+
+            reply.entry(&TTL, &fuser_stat, fuser::Generation(0));
         } else {
             reply.error(Errno::ENOENT);
         }
     }
 
     fn getattr(&self, _req: &Request, ino: INodeNo, _fh: Option<FileHandle>, reply: ReplyAttr) {
+        if ino.0 == self.main_ino.0 {
+            reply.attr(&TTL, &TEST_DIR_ATTR);
+            return;
+        }
+
         match u64::from(ino) {
             1 => reply.attr(&TTL, &HELLO_DIR_ATTR),
             2 => reply.attr(&TTL, &HELLO_TXT_ATTR),
@@ -366,7 +388,6 @@ impl Filesystem for HelloFS {
                 // Must use zero TTL, otherwise previous size is cached.
                 reply.attr(&Duration::ZERO, &attr);
             },
-            4 => reply.attr(&TTL, &TEST_DIR_ATTR),
             _ => reply.error(Errno::ENOENT),
         }
     }
@@ -431,7 +452,7 @@ impl Filesystem for HelloFS {
             (1, FileType::Directory, ".."),
             (2, FileType::RegularFile, "hello.txt"),
             (3, FileType::RegularFile, "stats-per-thread"),
-            (4, FileType::Directory, "test"),
+            (self.main_ino.0, FileType::Directory, "test"),
         ];
 
         for (i, entry) in entries.into_iter().enumerate().skip(offset as usize) {
@@ -459,13 +480,27 @@ fn main() {
         next_fuse_ino: MAX_STATIC_FUSE_ENTRIES,
     }));
 
+    // Open dir fd
+    let lower_path = std::path::Path::new(LOWER_PATH);
+    let lower_fd = nix::fcntl::open(
+        lower_path,
+        OFlag::O_PATH | OFlag::O_CLOEXEC,
+        Mode::empty()
+    ).unwrap();
+    let stat = nix::sys::stat::fstat(&lower_fd).unwrap();
+    let lower_id = LowerId::from_stat_result(&stat);
+
+    // Inode mapping for the root directory of the lower filesystem
+    let main_ino = inode_mapping.insert_fd(lower_id, lower_fd);
+
     let fs = HelloFS {
         reads_per_thread: (0..args.common_args.n_threads)
             .map(|_| AtomicU64::new(0))
             .collect(),
         next_thread_index: AtomicUsize::new(0),
 
-        inode_mapping: inode_mapping
+        inode_mapping: inode_mapping,
+        main_ino: main_ino,
     };
 
     fuser::mount(fs, &args.common_args.mount_point, &cfg).unwrap();
