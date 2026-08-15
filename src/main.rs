@@ -57,6 +57,24 @@ const HELLO_DIR_ATTR: FileAttr = FileAttr {
     blksize: 512,
 };
 
+const TEST_DIR_ATTR: FileAttr = FileAttr {
+    ino: INodeNo(4),
+    size: 0,
+    blocks: 0,
+    atime: UNIX_EPOCH, // 1970-01-01 00:00:00
+    mtime: UNIX_EPOCH,
+    ctime: UNIX_EPOCH,
+    crtime: UNIX_EPOCH,
+    kind: FileType::Directory,
+    perm: 0o755,
+    nlink: 2,
+    uid: 501,
+    gid: 20,
+    rdev: 0,
+    flags: 0,
+    blksize: 512,
+};
+
 const HELLO_TXT_CONTENT: &str = "Hello World!\n";
 
 const HELLO_TXT_ATTR: FileAttr = FileAttr {
@@ -123,6 +141,8 @@ impl Filesystem for HelloFS {
             attr.size = content.len() as u64;
             // Must use zero TTL, otherwise previous size is cached.
             reply.entry(&Duration::ZERO, &attr, fuser::Generation(0));
+        } else if u64::from(parent) == 1 && name.to_str() == Some("test") {
+            reply.entry(&TTL, &TEST_DIR_ATTR, fuser::Generation(0));
         } else {
             reply.error(Errno::ENOENT);
         }
@@ -138,7 +158,8 @@ impl Filesystem for HelloFS {
                 attr.size = content.len() as u64;
                 // Must use zero TTL, otherwise previous size is cached.
                 reply.attr(&Duration::ZERO, &attr);
-            }
+            },
+            4 => reply.attr(&TTL, &TEST_DIR_ATTR),
             _ => reply.error(Errno::ENOENT),
         }
     }
@@ -198,6 +219,7 @@ impl Filesystem for HelloFS {
             (1, FileType::Directory, ".."),
             (2, FileType::RegularFile, "hello.txt"),
             (3, FileType::RegularFile, "stats-per-thread"),
+            (4, FileType::Directory, "test"),
         ];
 
         for (i, entry) in entries.into_iter().enumerate().skip(offset as usize) {
