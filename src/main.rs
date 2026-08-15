@@ -1,6 +1,7 @@
 mod common;
 
 use std::os::fd::AsFd;
+use std::os::fd::OwnedFd;
 use std::sync::Mutex;
 
 use std::cell::Cell;
@@ -128,12 +129,51 @@ struct LowerId {
     ino: u64,
 }
 
+impl LowerId {
+    fn from_stat_result(stat: &stat::FileStat) -> Self {
+        LowerId {
+            dev: stat.st_dev,
+            ino: stat.st_ino,
+        }
+    }
+}
+
+fn stat_to_fuser_kind(stat: &stat::FileStat) -> FileType {
+    match stat.st_mode & 0o170000 {
+        0o040000 => FileType::Directory,
+        0o100000 => FileType::RegularFile,
+        0o120000 => FileType::Symlink,
+        _ => FileType::RegularFile, // Default to regular file for other types
+    }
+}
+
+fn stat_to_fuser_stat(fuse_ino: &INodeNo, stat: &stat::FileStat) -> FileAttr {
+    FileAttr {
+        ino: fuse_ino.clone(),
+        size: stat.st_size as u64,
+        blocks: stat.st_blocks as u64,
+        atime: UNIX_EPOCH + Duration::from_secs(stat.st_atime as u64),
+        mtime: UNIX_EPOCH + Duration::from_secs(stat.st_mtime as u64),
+        ctime: UNIX_EPOCH + Duration::from_secs(stat.st_ctime as u64),
+        crtime: UNIX_EPOCH, // Not available in nix::sys::stat::FileStat
+        kind: stat_to_fuser_kind(stat),
+        perm: (stat.st_mode & 0o7777) as u16,
+        nlink: stat.st_nlink as u32,
+        uid: stat.st_uid,
+        gid: stat.st_gid,
+        rdev: stat.st_rdev as u32,
+        flags: 0, // Not available in nix::sys::stat::FileStat
+        blksize: stat.st_blksize as u32,
+    }
+}
+
 const LOWER_PATH: &str = "/tmp/lower";
 const MAX_STATIC_FUSE_ENTRIES: u64 = 1000;
 
 struct InodeMapping {
     lower_to_fuse: HashMap<LowerId, INodeNo>,
     fuse_to_lower: HashMap<INodeNo, LowerId>,
+    fuse_to_lower_fd: HashMap<INodeNo, OwnedFd>,
     next_fuse_ino: u64,
 }
 
@@ -168,18 +208,20 @@ impl HelloFS {
         Some(LowerId { dev, ino })
     }
 
-    fn lower_to_fuse(&self, lower_id: &LowerId) -> INodeNo {
+    fn insert_mapping(&self, lower_id: LowerId, fd: OwnedFd) -> INodeNo {
         let mut mapping = self.inode_mapping.lock().unwrap();
-
-        if let Some(&fuse_ino) = mapping.lower_to_fuse.get(lower_id) {
-            return fuse_ino;
-        }
 
         let new_fuse_ino = INodeNo(mapping.next_fuse_ino);
         mapping.next_fuse_ino += 1;
         mapping.lower_to_fuse.insert(lower_id.clone(), new_fuse_ino);
         mapping.fuse_to_lower.insert(new_fuse_ino, lower_id.clone());
+        mapping.fuse_to_lower_fd.insert(new_fuse_ino, fd);
         new_fuse_ino
+    }
+
+    fn lower_to_fuse(&self, lower_id: &LowerId) -> Option<INodeNo> {
+        let mapping = self.inode_mapping.lock().unwrap();
+        return mapping.lower_to_fuse.get(lower_id).cloned();
     }
 
     fn maybe_readdir_test(
@@ -238,10 +280,34 @@ impl HelloFS {
                 continue;
             };
 
-            let fuser_stat = self.lower_stat_to_fuser_stat(&stat_result);
+            let lower_id = LowerId::from_stat_result(&stat_result);
+            let maybe_fuse_ino = self.lower_to_fuse(&lower_id);
 
-            if reply.add(fuser_stat.ino, offset_of_next_entry as u64,
-                         fuser_stat.kind, filename.as_ref()) {
+            let fuse_ino = match maybe_fuse_ino {
+                Some(fuse_ino) => fuse_ino,
+                None => {
+                    // Seems like we have not seen this file before, 
+                    // let's open it and insert a new mapping
+                    let maybe_fd = nix::fcntl::openat(
+                        dir_fd.as_fd(),
+                        filename.as_ref(),
+                        OFlag::O_PATH | OFlag::O_CLOEXEC,
+                        Mode::empty()
+                    );
+
+                    let Ok(fd) = maybe_fd else {
+                        println!("Failed to open entry: {}", filename);
+                        continue;
+                    };
+
+                    self.insert_mapping(lower_id, fd)
+                }
+            };
+            
+            let fuser_kind = stat_to_fuser_kind(&stat_result);
+
+            if reply.add(fuse_ino, offset_of_next_entry as u64,
+                         fuser_kind, filename.as_ref()) {
                 break;
             }
             offset_of_next_entry += 1;
@@ -250,33 +316,6 @@ impl HelloFS {
         }
 
         true
-    }
-
-    fn lower_stat_to_fuser_stat(&self, stat: &stat::FileStat) -> FileAttr {
-        let ino = self.lower_to_fuse(&LowerId { dev: stat.st_dev, ino: stat.st_ino });
-
-        FileAttr {
-            ino: ino.clone(),
-            size: stat.st_size as u64,
-            blocks: stat.st_blocks as u64,
-            atime: UNIX_EPOCH + Duration::from_secs(stat.st_atime as u64),
-            mtime: UNIX_EPOCH + Duration::from_secs(stat.st_mtime as u64),
-            ctime: UNIX_EPOCH + Duration::from_secs(stat.st_ctime as u64),
-            crtime: UNIX_EPOCH, // Not available in nix::sys::stat::FileStat
-            kind: match stat.st_mode & 0o170000 {
-                0o040000 => FileType::Directory,
-                0o100000 => FileType::RegularFile,
-                0o120000 => FileType::Symlink,
-                _ => FileType::RegularFile, // Default to regular file for other types
-            },
-            perm: (stat.st_mode & 0o7777) as u16,
-            nlink: stat.st_nlink as u32,
-            uid: stat.st_uid,
-            gid: stat.st_gid,
-            rdev: stat.st_rdev as u32,
-            flags: 0, // Not available in nix::sys::stat::FileStat
-            blksize: stat.st_blksize as u32,
-        }
     }
 
 }
@@ -403,6 +442,7 @@ fn main() {
         inode_mapping: Mutex::new(InodeMapping {
             lower_to_fuse: HashMap::new(),
             fuse_to_lower: HashMap::new(),
+            fuse_to_lower_fd: HashMap::new(),
             next_fuse_ino: MAX_STATIC_FUSE_ENTRIES,
         }),
     };
