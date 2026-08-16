@@ -163,15 +163,6 @@ struct InodeMapping(Mutex<InodeMappingData>);
 
 impl InodeMapping {
 
-    fn maybe_with_fd<F, R>(&self, fuse_ino: INodeNo, f: F) -> Option<R>
-    where
-        F: FnOnce(&OwnedFd) -> R,
-    {
-        let mapping = self.0.lock().unwrap();
-        let lower_fd = mapping.fuse_to_lower_fd.get(&fuse_ino)?;
-        Some(f(lower_fd))
-    }
-
     fn lower_to_fuse(&self, lower_id: &LowerId) -> Option<INodeNo> {
         let mapping = self.0.lock().unwrap();
         return mapping.lower_to_fuse.get(lower_id).cloned();
@@ -221,6 +212,23 @@ impl InodeMapping {
             mode,
         ).ok()?;
         Some(owned_fd)
+    }
+
+    // maybe_with_fd() allows to perform short operations on the path fd
+    // without cloning the fd. This is useful for operations like fstat,
+    // where we don't need to keep the fd open after the operation.
+    // It should be be used rarely, because it holds a lock on the mapping
+    // for the duration of the operation, which can block other threads from
+    // accessing the mapping. Furthermore, it is noted that the fd only has
+    // O_PATH, so it cannot be used for operations that require read/write
+    // access to the file, like reading or writing.
+    fn maybe_with_fd<F, R>(&self, fuse_ino: INodeNo, f: F) -> Option<R>
+    where
+        F: FnOnce(&OwnedFd) -> R,
+    {
+        let mapping = self.0.lock().unwrap();
+        let lower_fd = mapping.fuse_to_lower_fd.get(&fuse_ino)?;
+        Some(f(lower_fd))
     }
 }
 
@@ -283,7 +291,7 @@ impl HelloFS {
         let dir_fd2 = nix::unistd::dup(&dir_fd1)
             .expect("Failed to dup dir fd");
         let mut dir = Dir::from_fd(dir_fd1).expect("Failed to create Dir from fd");
-        
+
         // Skip the first two entries (".", "..") a few lines ahead
         // if offset is 0 or 1
         for res_entry in dir.iter().skip(offset as usize) {
