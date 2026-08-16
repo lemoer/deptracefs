@@ -3,6 +3,7 @@ mod common;
 use std::os::fd::AsFd;
 use std::os::fd::AsRawFd;
 use std::os::fd::OwnedFd;
+use std::sync::Arc;
 use std::sync::Mutex;
 
 use std::cell::Cell;
@@ -234,7 +235,7 @@ impl InodeMapping {
 }
 
 struct OpenFiles {
-    open_fds: Mutex<HashMap<FileHandle, OwnedFd>>,
+    open_fds: Mutex<HashMap<FileHandle, Arc<OwnedFd>>>,
     current_fh: AtomicU64,
 }
 
@@ -246,8 +247,13 @@ impl OpenFiles {
         if open_fds.contains_key(&file_handle) {
             panic!("File handle collision: {}", fh);
         }
-        open_fds.insert(file_handle, fd);
+        open_fds.insert(file_handle, Arc::new(fd));
         file_handle
+    }
+
+    fn get(&self, file_handle: FileHandle) -> Option<Arc<OwnedFd>> {
+        let open_fds = self.open_fds.lock().unwrap();
+        open_fds.get(&file_handle).cloned()
     }
 }
 
@@ -495,7 +501,7 @@ impl Filesystem for HelloFS {
             Some(Ok(fd)) => fd,
             Some(Err(e)) => {
                 println!("open: Failed to open inode {}: {}", ino.0, e);
-                reply.error(Errno::from_i32(-(e as i32)));
+                reply.error(Errno::from_i32(e as i32));
                 return;
             }
             None => {
@@ -514,9 +520,9 @@ impl Filesystem for HelloFS {
         &self,
         _req: &Request,
         ino: INodeNo,
-        _fh: FileHandle,
+        fh: FileHandle,
         offset: u64,
-        _size: u32,
+        size: u32,
         _flags: OpenFlags,
         _lock_owner: Option<LockOwner>,
         reply: ReplyData,
@@ -541,6 +547,28 @@ impl Filesystem for HelloFS {
                 reply.data(&[]);
             } else {
                 reply.data(&bytes[offset as usize..]);
+            }
+        } else {
+            let maybe_fd = self.open_files.get(fh);
+
+            let Some(fd) = maybe_fd else {
+                println!("read: File handle {} not found in open files.", fh.0);
+                reply.error(Errno::EBADF);
+                return;
+            };
+
+            // read the data into a buffer and return it
+            let mut buf = vec![0u8; size as usize];
+            let res = nix::sys::uio::pread(
+                fd.as_fd(), &mut buf, offset as i64);
+            match res {
+                Ok(n) => {
+                    reply.data(&buf[..n]);
+                }
+                Err(e) => {
+                    println!("read: Failed to pread: {}", e);
+                    reply.error(Errno::from_i32(-(e as i32)));
+                }
             }
         }
 
