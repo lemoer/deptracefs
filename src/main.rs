@@ -208,6 +208,20 @@ impl InodeMapping {
         mapping.fuse_to_lower_fd.insert(new_fuse_ino, fd);
         new_fuse_ino
     }
+
+    fn maybe_open_owned_fd(&self, fuse_ino: INodeNo, oflag: OFlag, mode: Mode) -> Option<OwnedFd> {
+        // we use dup here.
+        let mapping = self.0.lock().unwrap();
+        let fd = mapping.fuse_to_lower_fd.get(&fuse_ino)?;
+        // use openat
+        let owned_fd = nix::fcntl::openat(
+            fd.as_fd(),
+            ".",
+            oflag | OFlag::O_CLOEXEC,
+            mode,
+        ).ok()?;
+        Some(owned_fd)
+    }
 }
 
 struct HelloFS {
@@ -254,23 +268,19 @@ impl HelloFS {
             }
         }
 
-        let res = self.inode_mapping.maybe_with_fd(ino, |dir_fd| {
-            // use openat to get the fd of the directory itself, so we can use it with fstatat
-            Dir::openat(dir_fd, ".", OFlag::O_DIRECTORY, Mode::empty())
-        });
+        let maybe_fd = self.inode_mapping.maybe_open_owned_fd(
+            ino, OFlag::O_DIRECTORY, Mode::empty()
+        );
 
-        let Some(maybe_cwd) = res else {
+        let Some(dir_fd1) = maybe_fd else {
             println!("Inode {} not found in mapping.", ino.0);
             return false;
         };
 
-        let Ok(mut cwd) = maybe_cwd else {
-            println!("Failed to open directory for inode: {}", ino.0);
-            return false;
-        };
+        let dir_fd2 = nix::unistd::dup(&dir_fd1)
+            .expect("Failed to dup dir fd");
+        let mut cwd = Dir::from_fd(dir_fd1).expect("Failed to create Dir from fd");
         
-        let dir_fd = nix::unistd::dup(cwd.as_fd()).expect("Failed to dup dir fd");
-
         // Skip the first two entries (".", "..") a few lines ahead
         // if offset is 0 or 1
         for res_entry in cwd.iter().skip(offset as usize) {
@@ -282,7 +292,7 @@ impl HelloFS {
             }
 
             let maybe_stat_result = nix::sys::stat::fstatat(
-                dir_fd.as_fd(),
+                dir_fd2.as_fd(),
                 filename.as_ref(),
                 nix::fcntl::AtFlags::empty()
             );
