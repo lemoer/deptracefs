@@ -282,11 +282,11 @@ impl HelloFS {
         // the directory fd.
         let dir_fd2 = nix::unistd::dup(&dir_fd1)
             .expect("Failed to dup dir fd");
-        let mut cwd = Dir::from_fd(dir_fd1).expect("Failed to create Dir from fd");
+        let mut dir = Dir::from_fd(dir_fd1).expect("Failed to create Dir from fd");
         
         // Skip the first two entries (".", "..") a few lines ahead
         // if offset is 0 or 1
-        for res_entry in cwd.iter().skip(offset as usize) {
+        for res_entry in dir.iter().skip(offset as usize) {
             let entry = res_entry.unwrap();
             let filename = entry.file_name().to_string_lossy();
 
