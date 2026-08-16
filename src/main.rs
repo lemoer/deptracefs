@@ -202,9 +202,30 @@ impl InodeMapping {
         return mapping.lower_to_fuse.get(lower_id).cloned();
     }
 
-    fn insert_from_parent_and_filename(&self, lower_id: LowerId, dir_fd: &OwnedFd, filename: &str) -> Result<INodeNo, nix::errno::Errno> {
+    fn insert_from_parent_fuse_ino_and_filename(&self, lower_id: LowerId, parent_fuse_ino: INodeNo, filename: &str) -> Result<INodeNo, nix::errno::Errno> {
+        let maybe_fd = self.maybe_with_fd(parent_fuse_ino, |parent_fd| {
+            nix::fcntl::openat(
+                parent_fd.as_fd(),
+                filename,
+                OFlag::O_PATH | OFlag::O_CLOEXEC,
+                Mode::empty()
+            )
+        });
+
+        let Some(fd) = maybe_fd else {
+            return Err(nix::errno::Errno::ENOENT);
+        };
+
+        let Ok(fd) = fd else {
+            return Err(fd.unwrap_err());
+        };
+
+        Ok(self.insert_fd(lower_id, fd))
+    }
+
+    fn insert_from_parent_and_filename(&self, lower_id: LowerId, parent_fd: &OwnedFd, filename: &str) -> Result<INodeNo, nix::errno::Errno> {
         let maybe_fd = nix::fcntl::openat(
-            dir_fd.as_fd(),
+            parent_fd.as_fd(),
             filename,
             OFlag::O_PATH | OFlag::O_CLOEXEC,
             Mode::empty()
@@ -387,15 +408,25 @@ impl Filesystem for HelloFS {
             };
 
             let lower_id = LowerId::from_stat_result(&stat);
-            let maybe_fuser_ino = self.inode_mapping.lower_to_fuse(&lower_id);
+            let maybe_fuse_ino = self.inode_mapping.lower_to_fuse(&lower_id);
 
-            let Some(fuser_ino) = maybe_fuser_ino else {
-                println!("Failed to find fuse inode for lower_id: (dev: {}, ino: {})", lower_id.dev, lower_id.ino);
-                reply.error(Errno::ENOENT);
-                return;
+            let fuse_ino = match maybe_fuse_ino {
+                Some(fuse_ino) => fuse_ino,
+                None => {
+                    let maybe_ino = 
+                        self.inode_mapping.insert_from_parent_fuse_ino_and_filename(lower_id, parent, name.to_str().unwrap());
+
+                    match maybe_ino {
+                        Ok(fuse_ino) => fuse_ino,
+                        Err(_) => {
+                            println!("Failed to generate fuse inode for entry: {}", name.to_str().unwrap());
+                            return;
+                        }
+                    }
+                }
             };
 
-            let fuser_stat = stat_to_fuser_stat(&fuser_ino, &stat);
+            let fuser_stat = stat_to_fuser_stat(&fuse_ino, &stat);
             reply.entry(&TTL, &fuser_stat, fuser::Generation(0));
         }
     }
