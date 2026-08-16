@@ -332,8 +332,6 @@ impl HelloFS {
                 break;
             }
             offset_of_next_entry += 1;
-
-            println!("File name: {}", entry.file_name().to_string_lossy());
         }
 
         true
@@ -368,7 +366,37 @@ impl Filesystem for HelloFS {
 
             reply.entry(&TTL, &fuser_stat, fuser::Generation(0));
         } else {
-            reply.error(Errno::ENOENT);
+            let res = self.inode_mapping.maybe_with_fd(parent, |parent_fd| {
+                nix::sys::stat::fstatat(
+                    parent_fd, 
+                    name, 
+                    nix::fcntl::AtFlags::empty()
+                )
+            });
+
+            let Some(stat_result) = res else {
+                println!("Parent inode {} not found in mapping.", parent.0);
+                reply.error(Errno::ENOENT);
+                return;
+            };
+
+            let Ok(stat) = stat_result else {
+                println!("Failed to stat entry: {:?}", name);
+                reply.error(Errno::ENOENT);
+                return;
+            };
+
+            let lower_id = LowerId::from_stat_result(&stat);
+            let maybe_fuser_ino = self.inode_mapping.lower_to_fuse(&lower_id);
+
+            let Some(fuser_ino) = maybe_fuser_ino else {
+                println!("Failed to find fuse inode for lower_id: (dev: {}, ino: {})", lower_id.dev, lower_id.ino);
+                reply.error(Errno::ENOENT);
+                return;
+            };
+
+            let fuser_stat = stat_to_fuser_stat(&fuser_ino, &stat);
+            reply.entry(&TTL, &fuser_stat, fuser::Generation(0));
         }
     }
 
@@ -388,7 +416,26 @@ impl Filesystem for HelloFS {
                 // Must use zero TTL, otherwise previous size is cached.
                 reply.attr(&Duration::ZERO, &attr);
             },
-            _ => reply.error(Errno::ENOENT),
+            _ => {
+                let res = self.inode_mapping.maybe_with_fd(ino, |fd| {
+                    nix::sys::stat::fstat(fd)
+                });
+
+                let Some(stat_result) = res else {
+                    println!("Inode {} not found in mapping.", ino.0);
+                    reply.error(Errno::ENOENT);
+                    return;
+                };
+
+                let Ok(stat) = stat_result else {
+                    println!("Failed to stat inode: {}", ino.0);
+                    reply.error(Errno::ENOENT);
+                    return;
+                };
+
+                let fuser_stat = stat_to_fuser_stat(&ino, &stat);
+                reply.attr(&TTL, &fuser_stat);
+            },
         }
     }
 
