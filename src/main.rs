@@ -269,7 +269,7 @@ impl HelloFS {
                 (1, FileType::Directory, ".."),
             ];
 
-            for (i, entry) in entries.into_iter().enumerate().skip(offset as usize) {
+            for entry in entries.into_iter().skip(offset as usize) {
                 if reply.add(INodeNo(entry.0), offset_of_next_entry, entry.1, entry.2) {
                     break;
                 }
