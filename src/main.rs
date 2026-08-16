@@ -223,21 +223,6 @@ impl InodeMapping {
         Ok(self.insert_fd(lower_id, fd))
     }
 
-    fn insert_from_parent_and_filename(&self, lower_id: LowerId, parent_fd: &OwnedFd, filename: &str) -> Result<INodeNo, nix::errno::Errno> {
-        let maybe_fd = nix::fcntl::openat(
-            parent_fd.as_fd(),
-            filename,
-            OFlag::O_PATH | OFlag::O_CLOEXEC,
-            Mode::empty()
-        );
-
-        let Ok(fd) = maybe_fd else {
-            return Err(maybe_fd.unwrap_err());
-        };
-
-        Ok(self.insert_fd(lower_id, fd))
-    }
-
     fn insert_fd(&self, lower_id: LowerId, fd: OwnedFd) -> INodeNo {
         let mut mapping = self.0.lock().unwrap();
 
@@ -333,8 +318,7 @@ impl HelloFS {
                 Some(fuse_ino) => fuse_ino,
                 None => {
                     let maybe_ino = 
-                        self.inode_mapping.insert_from_parent_and_filename(
-                            lower_id, &dir_fd, filename.as_ref());
+                        self.inode_mapping.insert_from_parent_fuse_ino_and_filename(lower_id, ino, &filename);
 
                     match maybe_ino {
                         Ok(fuse_ino) => fuse_ino,
