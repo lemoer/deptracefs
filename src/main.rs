@@ -67,24 +67,6 @@ const HELLO_DIR_ATTR: FileAttr = FileAttr {
     blksize: 512,
 };
 
-const TEST_DIR_ATTR: FileAttr = FileAttr {
-    ino: INodeNo(4),
-    size: 0,
-    blocks: 0,
-    atime: UNIX_EPOCH, // 1970-01-01 00:00:00
-    mtime: UNIX_EPOCH,
-    ctime: UNIX_EPOCH,
-    crtime: UNIX_EPOCH,
-    kind: FileType::Directory,
-    perm: 0o755,
-    nlink: 2,
-    uid: 501,
-    gid: 20,
-    rdev: 0,
-    flags: 0,
-    blksize: 512,
-};
-
 const HELLO_TXT_CONTENT: &str = "Hello World!\n";
 
 const HELLO_TXT_ATTR: FileAttr = FileAttr {
@@ -420,11 +402,6 @@ impl Filesystem for HelloFS {
     }
 
     fn getattr(&self, _req: &Request, ino: INodeNo, _fh: Option<FileHandle>, reply: ReplyAttr) {
-        if ino.0 == self.main_ino.0 {
-            reply.attr(&TTL, &TEST_DIR_ATTR);
-            return;
-        }
-
         match u64::from(ino) {
             1 => reply.attr(&TTL, &HELLO_DIR_ATTR),
             2 => reply.attr(&TTL, &HELLO_TXT_ATTR),
