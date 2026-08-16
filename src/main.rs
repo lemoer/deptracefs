@@ -669,6 +669,13 @@ impl Filesystem for HelloFS {
         match res {
             Ok(n) => {
                 reply.written(n as u32);
+
+                let view_ref = self.inode_mapping.get_view(&_ino);
+                let view_str = match view_ref {
+                    NoView => "None".to_string(),
+                    ViewName(s) => s.clone()
+                };
+                println!("write: file {} for \"{}\"", _ino, view_str);
             }
             Err(e) => {
                 println!("write: Failed to pwrite: {}", e);
