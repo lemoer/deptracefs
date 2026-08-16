@@ -277,6 +277,9 @@ impl HelloFS {
             return false;
         };
 
+        // We need a second fd to stat entries, because the dir_fd1 is consumed
+        // by the Dir iterator, and we need to stat entries relative to the
+        // the directory fd.
         let dir_fd2 = nix::unistd::dup(&dir_fd1)
             .expect("Failed to dup dir fd");
         let mut cwd = Dir::from_fd(dir_fd1).expect("Failed to create Dir from fd");
