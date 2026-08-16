@@ -113,13 +113,15 @@ const STATS_PER_THREAD_ATTR: FileAttr = FileAttr {
 struct LowerId {
     dev: u64,
     ino: u64,
+    view_id: u64,
 }
 
 impl LowerId {
-    fn from_stat_result(stat: &stat::FileStat) -> Self {
+    fn from_stat_result(stat: &stat::FileStat, view_id: u64) -> Self {
         LowerId {
             dev: stat.st_dev,
             ino: stat.st_ino,
+            view_id,
         }
     }
 }
@@ -166,6 +168,15 @@ struct InodeMappingData {
 struct InodeMapping(Mutex<InodeMappingData>);
 
 impl InodeMapping {
+    fn get_view_id(&self, fuse_ino: &INodeNo) -> u64 {
+        let mapping = self.0.lock().unwrap();
+        return mapping.fuse_to_lower.get(fuse_ino).map(|lower_id| lower_id.view_id).unwrap_or(0);
+    }
+
+    fn fuse_to_lower(&self, fuse_ino: &INodeNo) -> Option<LowerId> {
+        let mapping = self.0.lock().unwrap();
+        return mapping.fuse_to_lower.get(fuse_ino).cloned();
+    }
 
     fn lower_to_fuse(&self, lower_id: &LowerId) -> Option<INodeNo> {
         let mapping = self.0.lock().unwrap();
@@ -266,12 +277,16 @@ impl OpenFiles {
     }
 }
 
+struct View {
+    main_ino: INodeNo,
+}
+
 struct HelloFS {
     reads_per_thread: Vec<AtomicU64>,
     next_thread_index: AtomicUsize,
 
     inode_mapping: InodeMapping,
-    main_ino: INodeNo,
+    views: HashMap<String, View>,
 
     open_files: OpenFiles,
 }
@@ -358,7 +373,8 @@ impl HelloFS {
                 continue;
             };
 
-            let lower_id = LowerId::from_stat_result(&stat_result);
+            let view_id = self.inode_mapping.get_view_id(&ino);
+            let lower_id = LowerId::from_stat_result(&stat_result, view_id);
             let maybe_fuse_ino = self.inode_mapping.lower_to_fuse(&lower_id);
 
             let fuse_ino = match maybe_fuse_ino {
@@ -395,71 +411,84 @@ impl Filesystem for HelloFS {
     fn lookup(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
         if u64::from(parent) == 1 && name.to_str() == Some("hello.txt") {
             reply.entry(&TTL, &HELLO_TXT_ATTR, fuser::Generation(0));
+            return;
         } else if u64::from(parent) == 1 && name.to_str() == Some("stats-per-thread") {
             let content = self.stats_content();
             let mut attr = STATS_PER_THREAD_ATTR;
             attr.size = content.len() as u64;
             // Must use zero TTL, otherwise previous size is cached.
             reply.entry(&Duration::ZERO, &attr, fuser::Generation(0));
-        } else if u64::from(parent) == 1 && name.to_str() == Some("test") {
-            let res = self.inode_mapping.maybe_with_path_fd(self.main_ino, |fd| {
-                nix::sys::stat::fstat(fd)
-            });
+            return;
+        } 
+        
+        if u64::from(parent) == 1 {
+            for (view_name, view) in &self.views {
+                if view_name == name.to_str().unwrap() {
+                
+                    let res = self.inode_mapping.maybe_with_path_fd(view.main_ino, |fd| {
+                        nix::sys::stat::fstat(fd)
+                    });
 
-            let stat_result = res.expect(
-                "Bug: The main dir inode should always be known.");
+                    let stat_result = res.expect(
+                        "Bug: The main dir inode should always be known.");
 
-            let Ok(stat) = stat_result else {
-                reply.error(Errno::ENOENT);
-                return;
-            };
+                    let Ok(stat) = stat_result else {
+                        reply.error(Errno::ENOENT);
+                        return;
+                    };
 
-            let fuser_stat = stat_to_fuser_stat(&self.main_ino, &stat);
+                    let fuser_stat = stat_to_fuser_stat(&view.main_ino, &stat);
 
-            reply.entry(&TTL, &fuser_stat, fuser::Generation(0));
-        } else {
-            let res = self.inode_mapping.maybe_with_path_fd(parent, |parent_fd| {
-                nix::sys::stat::fstatat(
-                    parent_fd, 
-                    name, 
-                    nix::fcntl::AtFlags::empty()
-                )
-            });
+                    reply.entry(&TTL, &fuser_stat, fuser::Generation(0));
+                    return;
+                }
+            }
+        }
+        
+        // Fall through to the lower filesystem for other lookups
+        let res = self.inode_mapping.maybe_with_path_fd(parent, |parent_fd| {
+            nix::sys::stat::fstatat(
+                parent_fd, 
+                name, 
+                nix::fcntl::AtFlags::empty()
+            )
+        });
 
-            let Some(stat_result) = res else {
-                println!("Parent inode {} not found in mapping.", parent.0);
-                reply.error(Errno::ENOENT);
-                return;
-            };
+        let Some(stat_result) = res else {
+            println!("Parent inode {} not found in mapping.", parent.0);
+            reply.error(Errno::ENOENT);
+            return;
+        };
 
-            let Ok(stat) = stat_result else {
-                println!("Failed to stat entry: {:?}", name);
-                reply.error(Errno::ENOENT);
-                return;
-            };
+        let Ok(stat) = stat_result else {
+            println!("Failed to stat entry: {:?}", name);
+            reply.error(Errno::ENOENT);
+            return;
+        };
 
-            let lower_id = LowerId::from_stat_result(&stat);
-            let maybe_fuse_ino = self.inode_mapping.lower_to_fuse(&lower_id);
+        let parent_view_id = self.inode_mapping.get_view_id(&parent);
 
-            let fuse_ino = match maybe_fuse_ino {
-                Some(fuse_ino) => fuse_ino,
-                None => {
-                    let maybe_ino = 
-                        self.inode_mapping.insert_from_parent_fuse_ino_and_filename(lower_id, parent, name.to_str().unwrap());
+        let lower_id = LowerId::from_stat_result(&stat, parent_view_id);
+        let maybe_fuse_ino = self.inode_mapping.lower_to_fuse(&lower_id);
 
-                    match maybe_ino {
-                        Ok(fuse_ino) => fuse_ino,
-                        Err(_) => {
-                            println!("Failed to generate fuse inode for entry: {}", name.to_str().unwrap());
-                            return;
-                        }
+        let fuse_ino = match maybe_fuse_ino {
+            Some(fuse_ino) => fuse_ino,
+            None => {
+                let maybe_ino = 
+                    self.inode_mapping.insert_from_parent_fuse_ino_and_filename(lower_id, parent, name.to_str().unwrap());
+
+                match maybe_ino {
+                    Ok(fuse_ino) => fuse_ino,
+                    Err(_) => {
+                        println!("Failed to generate fuse inode for entry: {}", name.to_str().unwrap());
+                        return;
                     }
                 }
-            };
+            }
+        };
 
-            let fuser_stat = stat_to_fuser_stat(&fuse_ino, &stat);
-            reply.entry(&TTL, &fuser_stat, fuser::Generation(0));
-        }
+        let fuser_stat = stat_to_fuser_stat(&fuse_ino, &stat);
+        reply.entry(&TTL, &fuser_stat, fuser::Generation(0));
     }
 
     fn getattr(&self, _req: &Request, ino: INodeNo, _fh: Option<FileHandle>, reply: ReplyAttr) {
@@ -521,6 +550,9 @@ impl Filesystem for HelloFS {
         };
 
         let file_handle = self.open_files.insert(owned_fd);
+
+        let view_id = self.inode_mapping.get_view_id(&ino);
+        println!("open: Inode {} opened with file handle {} in view {}", ino.0, file_handle.0, view_id);
 
         reply.opened(file_handle, FopenFlags::FOPEN_DIRECT_IO);
     }
@@ -644,13 +676,16 @@ impl Filesystem for HelloFS {
             return self.maybe_readdir_test(_req, ino, _fh, offset, reply);
         }
 
-        let entries = vec![
+        let mut entries = vec![
             (1, FileType::Directory, "."),
             (1, FileType::Directory, ".."),
             (2, FileType::RegularFile, "hello.txt"),
             (3, FileType::RegularFile, "stats-per-thread"),
-            (self.main_ino.0, FileType::Directory, "test"),
         ];
+
+        for entry in &self.views {
+            entries.push((entry.1.main_ino.0, FileType::Directory, entry.0.as_str()));
+        }
 
         for (i, entry) in entries.into_iter().enumerate().skip(offset as usize) {
             // i + 1 means the index of the next entry
@@ -677,18 +712,27 @@ fn main() {
         next_fuse_ino: MAX_STATIC_FUSE_ENTRIES,
     }));
 
-    // Open dir fd
-    let lower_path = std::path::Path::new(LOWER_PATH);
-    let lower_fd = nix::fcntl::open(
-        lower_path,
-        OFlag::O_PATH | OFlag::O_CLOEXEC,
-        Mode::empty()
-    ).unwrap();
-    let stat = nix::sys::stat::fstat(&lower_fd).unwrap();
-    let lower_id = LowerId::from_stat_result(&stat);
+    let names = vec!["test", "test2"];
+    let mut view_id = 1;
+    let views = names.into_iter().map(|name| {
+        // Open dir fd
+        let lower_path = std::path::Path::new(LOWER_PATH);
+        let lower_fd = nix::fcntl::open(
+            lower_path,
+            OFlag::O_PATH | OFlag::O_CLOEXEC,
+            Mode::empty()
+        ).unwrap();
+        let stat = nix::sys::stat::fstat(&lower_fd).unwrap();
+        let lower_id = LowerId::from_stat_result(&stat, view_id);
+        view_id += 1;
 
-    // Inode mapping for the root directory of the lower filesystem
-    let main_ino = inode_mapping.insert_path_fd(lower_id, lower_fd);
+        // Inode mapping for the root directory of the lower filesystem
+        let main_ino = inode_mapping.insert_path_fd(lower_id, lower_fd);
+        let test_view = View {
+            main_ino: main_ino,
+        };
+        (name.to_string(), test_view)
+    }).collect::<HashMap<_, _>>();
 
     let fs = HelloFS {
         reads_per_thread: (0..args.common_args.n_threads)
@@ -697,7 +741,7 @@ fn main() {
         next_thread_index: AtomicUsize::new(0),
 
         inode_mapping: inode_mapping,
-        main_ino: main_ino,
+        views: views,
 
         open_files: OpenFiles {
             open_fds: Mutex::new(HashMap::new()),
