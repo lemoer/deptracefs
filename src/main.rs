@@ -1,6 +1,7 @@
 mod common;
 
 use std::os::fd::AsFd;
+use std::os::fd::AsRawFd;
 use std::os::fd::OwnedFd;
 use std::sync::Mutex;
 
@@ -200,18 +201,17 @@ impl InodeMapping {
         new_fuse_ino
     }
 
-    fn maybe_open_owned_fd(&self, fuse_ino: INodeNo, oflag: OFlag, mode: Mode) -> Option<OwnedFd> {
-        // we use dup here.
+    fn maybe_open_owned_fd(&self, fuse_ino: INodeNo, oflag: OFlag, mode: Mode) -> Option<nix::Result<OwnedFd>> {
         let mapping = self.0.lock().unwrap();
         let fd = mapping.fuse_to_lower_fd.get(&fuse_ino)?;
-        // use openat
-        let owned_fd = nix::fcntl::openat(
-            fd.as_fd(),
-            ".",
+        let path = format!("/proc/self/fd/{}", fd.as_raw_fd());
+
+        let result = nix::fcntl::open(
+            path.as_str(),
             oflag | OFlag::O_CLOEXEC,
             mode,
-        ).ok()?;
-        Some(owned_fd)
+        );
+        Some(result)
     }
 
     // maybe_with_path_fd() allows to perform short operations on the path fd
@@ -258,8 +258,8 @@ impl HelloFS {
         ino: INodeNo,
         _fh: FileHandle,
         offset: u64,
-        reply: &mut ReplyDirectory,
-    ) -> bool {
+        mut reply: ReplyDirectory,
+    ) {
         let mut offset_of_next_entry = offset + 1;
 
         if offset < 2 {
@@ -280,9 +280,18 @@ impl HelloFS {
             ino, OFlag::O_DIRECTORY, Mode::empty()
         );
 
-        let Some(dir_fd1) = maybe_fd else {
-            println!("Inode {} not found in mapping.", ino.0);
-            return false;
+        let dir_fd1 = match maybe_fd {
+            Some(Ok(fd)) => fd,
+            Some(Err(e)) => {
+                println!("readdir: Failed to open inode {}: {}", ino.0, e);
+                reply.error(Errno::from_i32(e as i32));
+                return;
+            }
+            None => {
+                println!("readdir: Inode {} not found in mapping.", ino.0);
+                reply.error(Errno::ENOENT);
+                return;
+            }
         };
 
         // We need a second fd to stat entries, because the dir_fd1 is consumed
@@ -341,7 +350,7 @@ impl HelloFS {
             offset_of_next_entry += 1;
         }
 
-        true
+        reply.ok();
     }
 
 }
@@ -483,9 +492,8 @@ impl Filesystem for HelloFS {
             } else {
                 reply.data(&bytes[offset as usize..]);
             }
-        } else {
-            reply.error(Errno::ENOENT);
         }
+
     }
 
     fn readdir(
@@ -497,13 +505,7 @@ impl Filesystem for HelloFS {
         mut reply: ReplyDirectory,
     ) {
         if u64::from(ino) != 1 {
-            if self.maybe_readdir_test(_req, ino, _fh, offset, &mut reply) {
-                reply.ok();
-                return;
-            } else {
-                reply.error(Errno::ENOENT);
-                return;
-            }
+            return self.maybe_readdir_test(_req, ino, _fh, offset, reply);
         }
 
         let entries = vec![
