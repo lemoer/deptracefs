@@ -255,6 +255,11 @@ impl OpenFiles {
         let open_fds = self.open_fds.lock().unwrap();
         open_fds.get(&file_handle).cloned()
     }
+
+    fn release(&self, file_handle: FileHandle) {
+        let mut open_fds = self.open_fds.lock().unwrap();
+        open_fds.remove(&file_handle);
+    }
 }
 
 struct HelloFS {
@@ -514,6 +519,20 @@ impl Filesystem for HelloFS {
         let file_handle = self.open_files.insert(owned_fd);
 
         reply.opened(file_handle, FopenFlags::FOPEN_DIRECT_IO);
+    }
+
+    fn release(
+        &self,
+        _req: &Request,
+        _ino: INodeNo,
+        fh: FileHandle,
+        _flags: OpenFlags,
+        _lock_owner: Option<LockOwner>,
+        _flush: bool,
+        reply: fuser::ReplyEmpty,
+    ) {
+        self.open_files.release(fh);
+        reply.ok();
     }
 
     fn read(
