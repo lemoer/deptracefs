@@ -259,6 +259,9 @@ impl OpenFiles {
     fn release(&self, file_handle: FileHandle) {
         let mut open_fds = self.open_fds.lock().unwrap();
         open_fds.remove(&file_handle);
+        // The fd is closed when the OwnedFd is dropped, which happens when it is removed
+        // from the HashMap (which we just did) and there AND there are no
+        // other references to it due to the Arc<OwnedFd>.
     }
 }
 
