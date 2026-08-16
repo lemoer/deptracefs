@@ -32,6 +32,7 @@ use fuser::ReplyDirectory;
 use fuser::ReplyEntry;
 use fuser::Request;
 
+use fuser::WriteFlags;
 use nix::sys::stat;
 use nix::dir::Dir;
 use nix::fcntl::OFlag;
@@ -596,6 +597,41 @@ impl Filesystem for HelloFS {
 
     }
 
+    fn write(
+        &self,
+        _req: &Request,
+        ino: INodeNo,
+        fh: FileHandle,
+        offset: u64,
+        data: &[u8],
+        _write_flags: WriteFlags,
+        _open_flags: OpenFlags,
+        _lock_owner: Option<LockOwner>,
+        reply: fuser::ReplyWrite,
+    ) {
+        let maybe_fd = self.open_files.get(fh);
+
+        let Some(fd) = maybe_fd else {
+            println!("write: File handle {} not found in open files.", fh.0);
+            reply.error(Errno::EBADF);
+            return;
+        };
+
+        // write the data from the buffer
+        let res = nix::sys::uio::pwrite(
+            fd.as_fd(), data, offset as i64);
+
+        match res {
+            Ok(n) => {
+                reply.written(n as u32);
+            }
+            Err(e) => {
+                println!("write: Failed to pwrite: {}", e);
+                reply.error(Errno::from_i32(e as i32));
+            }
+        }
+    }
+
     fn readdir(
         &self,
         _req: &Request,
@@ -632,7 +668,7 @@ fn main() {
 
     let mut cfg = args.common_args.config();
     cfg.mount_options
-        .extend([MountOption::RO, MountOption::FSName("hello".to_string())]);
+        .extend([MountOption::RW, MountOption::FSName("hello".to_string())]);
 
     let inode_mapping = InodeMapping(Mutex::new(InodeMappingData {
         lower_to_fuse: HashMap::new(),
