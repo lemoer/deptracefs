@@ -110,18 +110,23 @@ const STATS_PER_THREAD_ATTR: FileAttr = FileAttr {
 };
 
 #[derive(Eq, Hash, PartialEq, Clone)]
+struct ViewRef {
+    name: String,
+}
+
+#[derive(Eq, Hash, PartialEq, Clone)]
 struct LowerId {
     dev: u64,
     ino: u64,
-    view_id: u64,
+    view: Option<Arc<ViewRef>>,
 }
 
 impl LowerId {
-    fn from_stat_result(stat: &stat::FileStat, view_id: u64) -> Self {
+    fn from_stat_result(stat: &stat::FileStat, view: Option<Arc<ViewRef>>) -> Self {
         LowerId {
             dev: stat.st_dev,
             ino: stat.st_ino,
-            view_id,
+            view: view,
         }
     }
 }
@@ -168,14 +173,9 @@ struct InodeMappingData {
 struct InodeMapping(Mutex<InodeMappingData>);
 
 impl InodeMapping {
-    fn get_view_id(&self, fuse_ino: &INodeNo) -> u64 {
+    fn get_view(&self, fuse_ino: &INodeNo) -> Option<Arc<ViewRef>> {
         let mapping = self.0.lock().unwrap();
-        return mapping.fuse_to_lower.get(fuse_ino).map(|lower_id| lower_id.view_id).unwrap_or(0);
-    }
-
-    fn fuse_to_lower(&self, fuse_ino: &INodeNo) -> Option<LowerId> {
-        let mapping = self.0.lock().unwrap();
-        return mapping.fuse_to_lower.get(fuse_ino).cloned();
+        return mapping.fuse_to_lower.get(fuse_ino)?.view.clone();
     }
 
     fn lower_to_fuse(&self, lower_id: &LowerId) -> Option<INodeNo> {
@@ -278,7 +278,7 @@ impl OpenFiles {
 }
 
 struct View {
-    main_ino: INodeNo,
+    main_ino: INodeNo
 }
 
 struct HelloFS {
@@ -373,8 +373,8 @@ impl HelloFS {
                 continue;
             };
 
-            let view_id = self.inode_mapping.get_view_id(&ino);
-            let lower_id = LowerId::from_stat_result(&stat_result, view_id);
+            let view = self.inode_mapping.get_view(&ino);
+            let lower_id = LowerId::from_stat_result(&stat_result, view);
             let maybe_fuse_ino = self.inode_mapping.lower_to_fuse(&lower_id);
 
             let fuse_ino = match maybe_fuse_ino {
@@ -466,9 +466,9 @@ impl Filesystem for HelloFS {
             return;
         };
 
-        let parent_view_id = self.inode_mapping.get_view_id(&parent);
+        let parent_view = self.inode_mapping.get_view(&parent);
 
-        let lower_id = LowerId::from_stat_result(&stat, parent_view_id);
+        let lower_id = LowerId::from_stat_result(&stat, parent_view);
         let maybe_fuse_ino = self.inode_mapping.lower_to_fuse(&lower_id);
 
         let fuse_ino = match maybe_fuse_ino {
@@ -551,8 +551,13 @@ impl Filesystem for HelloFS {
 
         let file_handle = self.open_files.insert(owned_fd);
 
-        let view_id = self.inode_mapping.get_view_id(&ino);
-        println!("open: Inode {} opened with file handle {} in view {}", ino.0, file_handle.0, view_id);
+        let view = self.inode_mapping.get_view(&ino);
+        let view_name = match &view {
+            Some(v) => v.name.clone(),
+            None => "None".to_string(),
+        };
+
+        println!("open: Inode {} opened with file handle {} in view {:?}", ino.0, file_handle.0, view_name);
 
         reply.opened(file_handle, FopenFlags::FOPEN_DIRECT_IO);
     }
@@ -713,7 +718,6 @@ fn main() {
     }));
 
     let names = vec!["test", "test2"];
-    let mut view_id = 1;
     let views = names.into_iter().map(|name| {
         // Open dir fd
         let lower_path = std::path::Path::new(LOWER_PATH);
@@ -723,13 +727,15 @@ fn main() {
             Mode::empty()
         ).unwrap();
         let stat = nix::sys::stat::fstat(&lower_fd).unwrap();
-        let lower_id = LowerId::from_stat_result(&stat, view_id);
-        view_id += 1;
+        let view_ref = Arc::new(ViewRef {
+            name: name.to_string(),
+        });
+        let lower_id = LowerId::from_stat_result(&stat, Some(view_ref.clone()));
 
         // Inode mapping for the root directory of the lower filesystem
         let main_ino = inode_mapping.insert_path_fd(lower_id, lower_fd);
         let test_view = View {
-            main_ino: main_ino,
+            main_ino: main_ino
         };
         (name.to_string(), test_view)
     }).collect::<HashMap<_, _>>();
