@@ -20,6 +20,7 @@ use fuser::FileAttr;
 use fuser::FileHandle;
 use fuser::FileType;
 use fuser::Filesystem;
+use fuser::FopenFlags;
 use fuser::INodeNo;
 use fuser::LockOwner;
 use fuser::MountOption;
@@ -232,12 +233,32 @@ impl InodeMapping {
     }
 }
 
+struct OpenFiles {
+    open_fds: Mutex<HashMap<FileHandle, OwnedFd>>,
+    current_fh: AtomicU64,
+}
+
+impl OpenFiles {
+    fn insert(&self, fd: OwnedFd) -> FileHandle {
+        let fh = self.current_fh.fetch_add(1, Ordering::SeqCst);
+        let file_handle = FileHandle(fh);
+        let mut open_fds = self.open_fds.lock().unwrap();
+        if open_fds.contains_key(&file_handle) {
+            panic!("File handle collision: {}", fh);
+        }
+        open_fds.insert(file_handle, fd);
+        file_handle
+    }
+}
+
 struct HelloFS {
     reads_per_thread: Vec<AtomicU64>,
     next_thread_index: AtomicUsize,
 
     inode_mapping: InodeMapping,
     main_ino: INodeNo,
+
+    open_files: OpenFiles,
 }
 
 impl HelloFS {
@@ -460,6 +481,35 @@ impl Filesystem for HelloFS {
         }
     }
 
+    fn open(
+        &self,
+        _req: &Request,
+        ino: INodeNo,
+        flags: OpenFlags,
+        reply: fuser::ReplyOpen,
+    ) {
+        let open_flags = OFlag::from_bits_truncate(flags.0);
+        let res = self.inode_mapping.maybe_open_owned_fd(ino, open_flags, Mode::empty());
+
+        let owned_fd = match res {
+            Some(Ok(fd)) => fd,
+            Some(Err(e)) => {
+                println!("open: Failed to open inode {}: {}", ino.0, e);
+                reply.error(Errno::from_i32(-(e as i32)));
+                return;
+            }
+            None => {
+                println!("open: Inode {} not found in mapping.", ino.0);
+                reply.error(Errno::ENOENT);
+                return;
+            }
+        };
+
+        let file_handle = self.open_files.insert(owned_fd);
+
+        reply.opened(file_handle, FopenFlags::FOPEN_DIRECT_IO);
+    }
+
     fn read(
         &self,
         _req: &Request,
@@ -562,6 +612,11 @@ fn main() {
 
         inode_mapping: inode_mapping,
         main_ino: main_ino,
+
+        open_files: OpenFiles {
+            open_fds: Mutex::new(HashMap::new()),
+            current_fh: AtomicU64::new(0),
+        }
     };
 
     fuser::mount(fs, &args.common_args.mount_point, &cfg).unwrap();
