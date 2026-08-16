@@ -33,8 +33,6 @@ use nix::sys::stat;
 use nix::dir::Dir;
 use nix::fcntl::OFlag;
 use nix::sys::stat::Mode;
-use nix::sys::stat::fstat;
-use nix::sys::stat::fstatat;
 
 use crate::common::args::CommonArgs;
 
@@ -263,15 +261,11 @@ impl HelloFS {
         offset: u64,
         reply: &mut ReplyDirectory,
     ) -> bool {
-        if ino != self.main_ino {
-            return false;
-        }
-
         let mut offset_of_next_entry = offset + 1;
 
         if offset < 2 {
             let entries = vec![
-                (self.main_ino.0, FileType::Directory, "."),
+                (ino.0, FileType::Directory, "."),
                 (1, FileType::Directory, ".."),
             ];
 
@@ -283,12 +277,22 @@ impl HelloFS {
             }
         }
 
-        let mut cwd = Dir::open(
-            LOWER_PATH,
-            OFlag::O_RDONLY | OFlag::O_CLOEXEC,
-            Mode::empty()
-        ).unwrap();
-        let dir_fd = nix::unistd::dup(cwd.as_fd()).unwrap();
+        let res = self.inode_mapping.maybe_with_fd(ino, |dir_fd| {
+            // use openat to get the fd of the directory itself, so we can use it with fstatat
+            Dir::openat(dir_fd, ".", OFlag::O_DIRECTORY, Mode::empty())
+        });
+
+        let Some(maybe_cwd) = res else {
+            println!("Inode {} not found in mapping.", ino.0);
+            return false;
+        };
+
+        let Ok(mut cwd) = maybe_cwd else {
+            println!("Failed to open directory for inode: {}", ino.0);
+            return false;
+        };
+        
+        let dir_fd = nix::unistd::dup(cwd.as_fd()).expect("Failed to dup dir fd");
 
         // Skip the first two entries (".", "..") a few lines ahead
         // if offset is 0 or 1
@@ -499,14 +503,14 @@ impl Filesystem for HelloFS {
         offset: u64,
         mut reply: ReplyDirectory,
     ) {
-        if self.maybe_readdir_test(_req, ino, _fh, offset, &mut reply) {
-            reply.ok();
-            return;
-        }
-
         if u64::from(ino) != 1 {
-            reply.error(Errno::ENOENT);
-            return;
+            if self.maybe_readdir_test(_req, ino, _fh, offset, &mut reply) {
+                reply.ok();
+                return;
+            } else {
+                reply.error(Errno::ENOENT);
+                return;
+            }
         }
 
         let entries = vec![
