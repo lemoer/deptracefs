@@ -38,6 +38,8 @@ use nix::dir::Dir;
 use nix::fcntl::OFlag;
 use nix::sys::stat::Mode;
 
+use crate::ViewRef::NoView;
+use crate::ViewRef::ViewName;
 use crate::common::args::CommonArgs;
 
 thread_local! {
@@ -110,23 +112,24 @@ const STATS_PER_THREAD_ATTR: FileAttr = FileAttr {
 };
 
 #[derive(Eq, Hash, PartialEq, Clone)]
-struct ViewRef {
-    name: String,
+enum ViewRef {
+    NoView,
+    ViewName(String)
 }
 
 #[derive(Eq, Hash, PartialEq, Clone)]
 struct LowerId {
     dev: u64,
     ino: u64,
-    view: Option<Arc<ViewRef>>,
+    view_ref: ViewRef,
 }
 
 impl LowerId {
-    fn from_stat_result(stat: &stat::FileStat, view: Option<Arc<ViewRef>>) -> Self {
+    fn from_stat_result(stat: &stat::FileStat, view_ref: ViewRef) -> Self {
         LowerId {
             dev: stat.st_dev,
             ino: stat.st_ino,
-            view: view,
+            view_ref: view_ref,
         }
     }
 }
@@ -173,9 +176,14 @@ struct InodeMappingData {
 struct InodeMapping(Mutex<InodeMappingData>);
 
 impl InodeMapping {
-    fn get_view(&self, fuse_ino: &INodeNo) -> Option<Arc<ViewRef>> {
+    fn get_view(&self, fuse_ino: &INodeNo) -> ViewRef {
         let mapping = self.0.lock().unwrap();
-        return mapping.fuse_to_lower.get(fuse_ino)?.view.clone();
+        let lookup_res = mapping.fuse_to_lower.get(fuse_ino);
+
+        match lookup_res {
+            None => NoView,
+            Some(lower_id) => lower_id.view_ref.clone() 
+        }
     }
 
     fn lower_to_fuse(&self, lower_id: &LowerId) -> Option<INodeNo> {
@@ -553,8 +561,8 @@ impl Filesystem for HelloFS {
 
         let view = self.inode_mapping.get_view(&ino);
         let view_name = match &view {
-            Some(v) => v.name.clone(),
-            None => "None".to_string(),
+            ViewName(name) => name.clone(),
+            NoView => "None".to_string(),
         };
 
         println!("open: Inode {} opened with file handle {} in view {:?}", ino.0, file_handle.0, view_name);
@@ -727,10 +735,8 @@ fn main() {
             Mode::empty()
         ).unwrap();
         let stat = nix::sys::stat::fstat(&lower_fd).unwrap();
-        let view_ref = Arc::new(ViewRef {
-            name: name.to_string(),
-        });
-        let lower_id = LowerId::from_stat_result(&stat, Some(view_ref.clone()));
+        let view_ref = ViewName(name.to_string());
+        let lower_id = LowerId::from_stat_result(&stat, view_ref);
 
         // Inode mapping for the root directory of the lower filesystem
         let main_ino = inode_mapping.insert_path_fd(lower_id, lower_fd);
