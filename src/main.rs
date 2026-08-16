@@ -172,11 +172,6 @@ impl InodeMapping {
         Some(f(lower_fd))
     }
 
-    fn fuse_to_lower(&self, fuse_ino: INodeNo) -> Option<LowerId> {
-        let mapping = self.0.lock().unwrap();
-        mapping.fuse_to_lower.get(&fuse_ino).cloned()
-    }
-
     fn lower_to_fuse(&self, lower_id: &LowerId) -> Option<INodeNo> {
         let mapping = self.0.lock().unwrap();
         return mapping.lower_to_fuse.get(lower_id).cloned();
