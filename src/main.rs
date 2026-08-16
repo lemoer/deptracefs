@@ -169,7 +169,7 @@ impl InodeMapping {
     }
 
     fn insert_from_parent_fuse_ino_and_filename(&self, lower_id: LowerId, parent_fuse_ino: INodeNo, filename: &str) -> Result<INodeNo, nix::errno::Errno> {
-        let maybe_fd = self.maybe_with_fd(parent_fuse_ino, |parent_fd| {
+        let maybe_fd = self.maybe_with_path_fd(parent_fuse_ino, |parent_fd| {
             nix::fcntl::openat(
                 parent_fd.as_fd(),
                 filename,
@@ -186,10 +186,10 @@ impl InodeMapping {
             return Err(fd.unwrap_err());
         };
 
-        Ok(self.insert_fd(lower_id, fd))
+        Ok(self.insert_path_fd(lower_id, fd))
     }
 
-    fn insert_fd(&self, lower_id: LowerId, fd: OwnedFd) -> INodeNo {
+    fn insert_path_fd(&self, lower_id: LowerId, fd: OwnedFd) -> INodeNo {
         let mut mapping = self.0.lock().unwrap();
 
         let new_fuse_ino = INodeNo(mapping.next_fuse_ino);
@@ -214,7 +214,7 @@ impl InodeMapping {
         Some(owned_fd)
     }
 
-    // maybe_with_fd() allows to perform short operations on the path fd
+    // maybe_with_path_fd() allows to perform short operations on the path fd
     // without cloning the fd. This is useful for operations like fstat,
     // where we don't need to keep the fd open after the operation.
     // It should be be used rarely, because it holds a lock on the mapping
@@ -222,7 +222,7 @@ impl InodeMapping {
     // accessing the mapping. Furthermore, it is noted that the fd only has
     // O_PATH, so it cannot be used for operations that require read/write
     // access to the file, like reading or writing.
-    fn maybe_with_fd<F, R>(&self, fuse_ino: INodeNo, f: F) -> Option<R>
+    fn maybe_with_path_fd<F, R>(&self, fuse_ino: INodeNo, f: F) -> Option<R>
     where
         F: FnOnce(&OwnedFd) -> R,
     {
@@ -357,7 +357,7 @@ impl Filesystem for HelloFS {
             // Must use zero TTL, otherwise previous size is cached.
             reply.entry(&Duration::ZERO, &attr, fuser::Generation(0));
         } else if u64::from(parent) == 1 && name.to_str() == Some("test") {
-            let res = self.inode_mapping.maybe_with_fd(self.main_ino, |fd| {
+            let res = self.inode_mapping.maybe_with_path_fd(self.main_ino, |fd| {
                 nix::sys::stat::fstat(fd)
             });
 
@@ -373,7 +373,7 @@ impl Filesystem for HelloFS {
 
             reply.entry(&TTL, &fuser_stat, fuser::Generation(0));
         } else {
-            let res = self.inode_mapping.maybe_with_fd(parent, |parent_fd| {
+            let res = self.inode_mapping.maybe_with_path_fd(parent, |parent_fd| {
                 nix::sys::stat::fstatat(
                     parent_fd, 
                     name, 
@@ -429,7 +429,7 @@ impl Filesystem for HelloFS {
                 reply.attr(&Duration::ZERO, &attr);
             },
             _ => {
-                let res = self.inode_mapping.maybe_with_fd(ino, |fd| {
+                let res = self.inode_mapping.maybe_with_path_fd(ino, |fd| {
                     nix::sys::stat::fstat(fd)
                 });
 
@@ -550,7 +550,7 @@ fn main() {
     let lower_id = LowerId::from_stat_result(&stat);
 
     // Inode mapping for the root directory of the lower filesystem
-    let main_ino = inode_mapping.insert_fd(lower_id, lower_fd);
+    let main_ino = inode_mapping.insert_path_fd(lower_id, lower_fd);
 
     let fs = HelloFS {
         reads_per_thread: (0..args.common_args.n_threads)
