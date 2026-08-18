@@ -309,13 +309,14 @@ impl OpenFiles {
 
 struct View {
     main_ino: INodeNo,
+    name: String,
 
     actions: boxcar::Vec<Arc<Action>>,
 }
 
 impl View {
     fn consume_action(&self, action: Action) {
-        println!("Action: {}", action);
+        println!("View {} -> Action: {}", self.name, action);
 
         self.actions.push(Arc::new(action));
     }
@@ -860,6 +861,7 @@ fn main() {
         );
         let test_view = View {
             main_ino: main_ino,
+            name: name.to_string(),
             actions: boxcar::Vec::new(),
         };
         (name.to_string(), test_view)
