@@ -250,7 +250,7 @@ mod use_store_tests {
 
 // U is a user of the resource R
 struct ResourceTracker<R: Resource, U: User> {
-    users: RwLock<HashMap<PtrKey<U>, UserData>>,
+    users: RwLock<HashMap<PtrKey<U>, Arc<UserData>>>,
     use_store: RwLock<UseStore<R>>,
     current_generation: Generation,
 }
@@ -267,12 +267,92 @@ impl<R: Resource, U: User> ResourceTracker<R, U> {
         }
     }
 
-    fn user_appears(&self, user: Arc<U>) {
+    fn user_appears(&self, user: Arc<U>) -> Arc<UserData> {
         let mut users = self.users.write().unwrap();
         let generation = self.current_generation.fetch_add(1, atomic::Ordering::Relaxed) + 1;
 
-        (*users).insert(PtrKey(user), UserData {
+        let user_data = Arc::new(UserData {
             first_appearance_generation: Generation::new(generation),
         });
+
+        (*users).insert(PtrKey(user), user_data.clone());
+        user_data
+    }
+
+    fn use_resource(
+        &self,
+        user_data: Arc<UserData>,
+        resource: Arc<R>
+    ) -> Arc<Use> {
+        let maybe_use = {
+            let use_store_fast = self.use_store.read().unwrap();
+            use_store_fast.try_reuse(user_data.clone(), resource.clone(), self.current_generation.load(Relaxed))
+        };
+
+        match maybe_use {
+            Some(use_) => use_,
+            None => {
+                let mut use_store_slow = self.use_store.write().unwrap();
+                use_store_slow.new_use(user_data.clone(), resource.clone(), self.current_generation.load(Relaxed))
+            }
+        }
+    }
+
+    fn is_resource_used_by_others_since_appearance(
+        &self,
+        user_data: Arc<UserData>,
+        resource: Arc<R>
+    ) -> bool {
+        let use_store = self.use_store.read().unwrap();
+        use_store.is_resource_used_by_others_since(
+            &user_data,
+            resource.clone(),
+            user_data.first_appearance_generation.load(Relaxed)
+        )
+    }
+}
+
+#[cfg(test)]
+mod test_resource_tracker {
+    use super::*;
+
+    struct DummyResource {
+        id: u32,
+    }
+
+    impl Resource for DummyResource {}
+
+    struct DummyUser {
+        id: u32,
+    }
+
+    impl User for DummyUser {}
+
+    #[test]
+    fn test_resource_tracker() {
+        let tracker = ResourceTracker::<DummyResource, DummyUser>::new();
+
+        let user1 = Arc::new(DummyUser { id: 1 });
+        let user2 = Arc::new(DummyUser { id: 2 });
+
+        let resource1 = Arc::new(DummyResource { id: 1 });
+        let resource2 = Arc::new(DummyResource { id: 2 });
+
+        let user_data1 = tracker.user_appears(user1.clone());
+
+        tracker.use_resource(user_data1.clone(), resource1.clone());
+        assert!(!tracker.is_resource_used_by_others_since_appearance(user_data1.clone(), resource1.clone()));
+
+        let user_data2 = tracker.user_appears(user2.clone());
+        tracker.use_resource(user_data2.clone(), resource1.clone());
+        assert!(tracker.is_resource_used_by_others_since_appearance(user_data1.clone(), resource1.clone()));
+        assert!(!tracker.is_resource_used_by_others_since_appearance(user_data2.clone(), resource1.clone()));
+
+        tracker.use_resource(user_data2.clone(), resource2.clone());
+        assert!(!tracker.is_resource_used_by_others_since_appearance(user_data2.clone(), resource2.clone()));
+
+        tracker.use_resource(user_data1.clone(), resource2.clone());
+        assert!(tracker.is_resource_used_by_others_since_appearance(user_data2.clone(), resource2.clone()));
+        assert!(tracker.is_resource_used_by_others_since_appearance(user_data1.clone(), resource2.clone()));
     }
 }
