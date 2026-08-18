@@ -44,6 +44,8 @@ use crate::ViewRef::NoView;
 use crate::ViewRef::ViewName;
 use crate::common::args::CommonArgs;
 
+mod resource_tracker;
+
 thread_local! {
     static THREAD_INDEX: Cell<Option<usize>> = const { Cell::new(None) };
 }
