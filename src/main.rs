@@ -463,7 +463,7 @@ impl HelloFS {
             };
 
             let view_ref = self.inode_mapping.get_view_ref(&ino);
-            let lower_id = LowerId::from_stat_result(&stat_result, view_ref);
+            let lower_id = LowerId::from_stat_result(&stat_result, view_ref.clone());
             let maybe_fuse_ino = self.inode_mapping.lower_to_fuse(&lower_id);
 
             let fuse_ino = match maybe_fuse_ino {
@@ -473,7 +473,23 @@ impl HelloFS {
                         self.inode_mapping.insert_from_parent_fuse_ino_and_filename(lower_id, ino, &filename);
 
                     match maybe_ino {
-                        Ok(fuse_ino) => fuse_ino,
+                        Ok(fuse_ino) => {  
+                            let view = match self.resolve_view_ref(&view_ref) {
+                                Ok(view) => view,
+                                Err(e) => {
+                                    panic!("Failed to resolve view ref: {}", e);
+                                }
+                            };
+
+                            view.consume_action(
+                                Action::InitialUse {
+                                    file: fuse_ino,
+                                    initial_parent: ino,
+                                    initial_filename: filename.to_string()
+                                }
+                            );   
+                            fuse_ino
+                        },
                         Err(_) => {
                             println!("Failed to generate fuse inode for entry: {}", filename);
                             continue;
