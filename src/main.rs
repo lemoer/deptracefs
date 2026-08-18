@@ -183,7 +183,7 @@ struct InodeMappingData {
 struct InodeMapping(Mutex<InodeMappingData>);
 
 impl InodeMapping {
-    fn get_view(&self, fuse_ino: &INodeNo) -> ViewRef {
+    fn get_view_ref(&self, fuse_ino: &INodeNo) -> ViewRef {
         let mapping = self.0.lock().unwrap();
         let lookup_res = mapping.fuse_to_lower.get(fuse_ino);
 
@@ -307,7 +307,25 @@ impl OpenFiles {
 }
 
 struct View {
-    main_ino: INodeNo
+    main_ino: INodeNo,
+
+    actions: boxcar::Vec<Arc<Action>>,
+}
+
+impl View {
+    fn consume_action(&self, action: Action) {
+        self.actions.push(Arc::new(action));
+    }
+}
+
+enum Action {
+    FailedLookup { parent: INodeNo, name: String },
+    InitialUse { file: INodeNo, initial_parent: INodeNo,
+                 initial_filename: String},
+    Read { file: INodeNo },
+    Write { file: INodeNo },
+    Rename { file: INodeNo, new_name: String },
+    Move { file: INodeNo, new_parent: INodeNo },
 }
 
 struct HelloFS {
@@ -321,6 +339,19 @@ struct HelloFS {
 }
 
 impl HelloFS {
+    fn resolve_view_ref(&self, view_ref: &ViewRef) -> Result<&View, String> {
+        let ViewName(view_name) = view_ref else {
+            return Err("ViewRef has no view name.".to_owned());
+        };
+
+        let maybe_view = self.views.get(view_name);
+        let Some(view) = maybe_view else {
+            return Err(format!("View {} not found.", view_name));
+        };
+
+        Ok(view)
+    }
+
     fn stats_content(&self) -> String {
         let mut content = String::new();
         for count in &self.reads_per_thread {
@@ -402,8 +433,8 @@ impl HelloFS {
                 continue;
             };
 
-            let view = self.inode_mapping.get_view(&ino);
-            let lower_id = LowerId::from_stat_result(&stat_result, view);
+            let view_ref = self.inode_mapping.get_view_ref(&ino);
+            let lower_id = LowerId::from_stat_result(&stat_result, view_ref);
             let maybe_fuse_ino = self.inode_mapping.lower_to_fuse(&lower_id);
 
             let fuse_ino = match maybe_fuse_ino {
@@ -482,22 +513,38 @@ impl Filesystem for HelloFS {
                 nix::fcntl::AtFlags::empty()
             )
         });
-
+ 
         let Some(stat_result) = res else {
             println!("Parent inode {} not found in mapping.", parent.0);
             reply.error(Errno::ENOENT);
             return;
         };
 
+
+        let parent_view_ref = self.inode_mapping.get_view_ref(&parent);
+        // view of parent becomes view of child.
+        let view_ref = parent_view_ref;
+        let view = match self.resolve_view_ref(&view_ref) {
+            Ok(view) => view,
+            Err(e) => {
+                panic!("Failed to resolve view ref: {}", e);
+            }
+        };
+
         let Ok(stat) = stat_result else {
+            view.consume_action(
+                Action::FailedLookup {
+                    parent,
+                    name: name.to_str().unwrap().to_string()
+                }
+            );
+
             println!("Failed to stat entry: {:?}", name);
             reply.error(Errno::ENOENT);
             return;
         };
 
-        let parent_view = self.inode_mapping.get_view(&parent);
-
-        let lower_id = LowerId::from_stat_result(&stat, parent_view);
+        let lower_id = LowerId::from_stat_result(&stat, view_ref);
         let maybe_fuse_ino = self.inode_mapping.lower_to_fuse(&lower_id);
 
         let fuse_ino = match maybe_fuse_ino {
@@ -507,7 +554,17 @@ impl Filesystem for HelloFS {
                     self.inode_mapping.insert_from_parent_fuse_ino_and_filename(lower_id, parent, name.to_str().unwrap());
 
                 match maybe_ino {
-                    Ok(fuse_ino) => fuse_ino,
+                    Ok(fuse_ino) => {
+                        view.consume_action(
+                            Action::InitialUse {
+                                file: fuse_ino,
+                                initial_parent: parent,
+                                initial_filename: name.to_str().unwrap().to_string(),
+                            }
+                        );
+
+                        fuse_ino
+                    },
                     Err(_) => {
                         println!("Failed to generate fuse inode for entry: {}", name.to_str().unwrap());
                         return;
@@ -580,8 +637,8 @@ impl Filesystem for HelloFS {
 
         let file_handle = self.open_files.insert(owned_fd);
 
-        let view = self.inode_mapping.get_view(&ino);
-        let view_name = match &view {
+        let view_ref = self.inode_mapping.get_view_ref(&ino);
+        let view_name = match &view_ref {
             ViewName(name) => name.clone(),
             NoView => "None".to_string(),
         };
@@ -691,7 +748,7 @@ impl Filesystem for HelloFS {
             Ok(n) => {
                 reply.written(n as u32);
 
-                let view_ref = self.inode_mapping.get_view(&_ino);
+                let view_ref = self.inode_mapping.get_view_ref(&_ino);
                 let view_str = match view_ref {
                     NoView => "None".to_string(),
                     ViewName(s) => s.clone()
@@ -774,7 +831,8 @@ fn main() {
             Root
         );
         let test_view = View {
-            main_ino: main_ino
+            main_ino: main_ino,
+            actions: boxcar::Vec::new(),
         };
         (name.to_string(), test_view)
     }).collect::<HashMap<_, _>>();
