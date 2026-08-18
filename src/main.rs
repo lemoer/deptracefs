@@ -1,5 +1,6 @@
 mod common;
 
+use std::fmt;
 use std::os::fd::AsFd;
 use std::os::fd::AsRawFd;
 use std::os::fd::OwnedFd;
@@ -314,6 +315,8 @@ struct View {
 
 impl View {
     fn consume_action(&self, action: Action) {
+        println!("Action: {}", action);
+
         self.actions.push(Arc::new(action));
     }
 }
@@ -326,6 +329,31 @@ enum Action {
     Write { file: INodeNo },
     Rename { file: INodeNo, new_name: String },
     Move { file: INodeNo, new_parent: INodeNo },
+}
+
+impl fmt::Display for Action {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Action::FailedLookup { parent, name } => {
+                write!(f, "FailedLookup {{ parent: {}, name: {} }}", parent.0, name)
+            }
+            Action::InitialUse { file, initial_parent, initial_filename } => {
+                write!(f, "InitialUse {{ file: {}, initial_parent: {}, initial_filename: {} }}", file.0, initial_parent.0, initial_filename)
+            }
+            Action::Read { file } => {
+                write!(f, "Read {{ file: {} }}", file.0)
+            }
+            Action::Write { file } => {
+                write!(f, "Write {{ file: {} }}", file.0)
+            }
+            Action::Rename { file, new_name } => {
+                write!(f, "Rename {{ file: {}, new_name: {} }}", file.0, new_name)
+            }
+            Action::Move { file, new_parent } => {
+                write!(f, "Move {{ file: {}, new_parent: {} }}", file.0, new_parent.0)
+            }
+        }
+    }
 }
 
 struct HelloFS {
