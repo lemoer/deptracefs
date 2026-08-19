@@ -51,6 +51,11 @@ struct UseStore<R: Resource> {
     by_resource_and_user: HashMap<(PtrKey<R>, PtrKey<ResourceUserRegistration>), Arc<Use>>,
 }
 
+pub enum MarkResult {
+    Marked,
+    MarkedAgain,
+}
+
 impl<R: Resource> UseStore<R> {
     fn was_used_by_others_since(
         &self,
@@ -282,21 +287,24 @@ impl<R: Resource> ResourceTracker<R> {
         &self,
         user: Arc<ResourceUserRegistration>,
         resource: Arc<R>
-    ) {
+    ) -> MarkResult {
         let maybe_use = {
             let use_store_fast = self.use_store.read().unwrap();
             use_store_fast.try_reuse(user.clone(), resource.clone(), self.current_generation.load(Relaxed))
         };
 
-        if maybe_use.is_none() {
-            let mut use_store_slow =
-                self.use_store.write().unwrap();
-            use_store_slow.new_use(
-                user.clone(),
-                resource.clone(),
-                self.current_generation.load(Relaxed)
-            );
+        if maybe_use.is_some() {
+            return MarkResult::MarkedAgain;
         }
+
+        let mut use_store_slow =
+            self.use_store.write().unwrap();
+        use_store_slow.new_use(
+            user.clone(),
+            resource.clone(),
+            self.current_generation.load(Relaxed)
+        );
+        MarkResult::Marked
     }
 
     pub fn was_marked_by_others_since_registration(
@@ -332,19 +340,26 @@ mod test_resource_tracker {
 
         let user1 = tracker.register();
 
-        tracker.mark(user1.clone(), resource1.clone());
+        let mark_result = tracker.mark(user1.clone(), resource1.clone());
+        assert!(matches!(mark_result, MarkResult::Marked));
         assert!(!tracker.was_marked_by_others_since_registration(user1.clone(), resource1.clone()));
 
         let user2 = tracker.register();
-        tracker.mark(user2.clone(), resource1.clone());
+        let mark_result = tracker.mark(user2.clone(), resource1.clone());
+        assert!(matches!(mark_result, MarkResult::Marked));
         assert!(tracker.was_marked_by_others_since_registration(user1.clone(), resource1.clone()));
         assert!(!tracker.was_marked_by_others_since_registration(user2.clone(), resource1.clone()));
 
-        tracker.mark(user2.clone(), resource2.clone());
+        let mark_result = tracker.mark(user2.clone(), resource2.clone());
+        assert!(matches!(mark_result, MarkResult::Marked));
         assert!(!tracker.was_marked_by_others_since_registration(user2.clone(), resource2.clone()));
 
-        tracker.mark(user1.clone(), resource2.clone());
+        let mark_result = tracker.mark(user1.clone(), resource2.clone());
+        assert!(matches!(mark_result, MarkResult::Marked));
         assert!(tracker.was_marked_by_others_since_registration(user2.clone(), resource2.clone()));
         assert!(tracker.was_marked_by_others_since_registration(user1.clone(), resource2.clone()));
+
+        let mark_result = tracker.mark(user1.clone(), resource1.clone());
+        assert!(matches!(mark_result, MarkResult::MarkedAgain));
     }
 }
