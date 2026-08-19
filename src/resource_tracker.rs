@@ -268,7 +268,7 @@ impl<R: Resource> ResourceTracker<R> {
         }
     }
 
-    pub fn user_appears(&self) -> Arc<ResourceUserRegistration> {
+    pub fn register(&self) -> Arc<ResourceUserRegistration> {
         let generation = self.current_generation.fetch_add(1, atomic::Ordering::Relaxed) + 1;
 
         let user = Arc::new(ResourceUserRegistration {
@@ -330,12 +330,12 @@ mod test_resource_tracker {
         let resource1 = Arc::new(DummyResource { id: 1 });
         let resource2 = Arc::new(DummyResource { id: 2 });
 
-        let user1 = tracker.user_appears();
+        let user1 = tracker.register();
 
         tracker.track_use(user1.clone(), resource1.clone());
         assert!(!tracker.is_resource_used_by_others_since_appearance(user1.clone(), resource1.clone()));
 
-        let user2 = tracker.user_appears();
+        let user2 = tracker.register();
         tracker.track_use(user2.clone(), resource1.clone());
         assert!(tracker.is_resource_used_by_others_since_appearance(user1.clone(), resource1.clone()));
         assert!(!tracker.is_resource_used_by_others_since_appearance(user2.clone(), resource1.clone()));
