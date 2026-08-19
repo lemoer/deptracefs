@@ -21,7 +21,6 @@ use crate::common::ptr_key::PtrKey;
 type Generation = atomic::AtomicU64;
 
 pub trait Resource: {}
-pub trait ResourceUser: {}
 
 pub struct ResourceUserData {
     first_appearance_generation: Generation,
@@ -249,33 +248,29 @@ mod use_store_tests {
 }
 
 // U is a user of the resource R
-pub struct ResourceTracker<R: Resource, U: ResourceUser> {
-    users: RwLock<HashMap<PtrKey<U>, Arc<ResourceUserData>>>,
+pub struct ResourceTracker<R: Resource> {
     use_store: RwLock<UseStore<R>>,
     current_generation: Generation,
 }
 
-impl<R: Resource, U: ResourceUser> ResourceTracker<R, U> {
+impl<R: Resource> ResourceTracker<R> {
     pub fn new() -> Self {
         Self {
             use_store: RwLock::new(UseStore {
                 by_resource: HashMap::new(),
                 by_resource_and_user: HashMap::new(),
             }),
-            users: RwLock::new(HashMap::new()),
             current_generation: Generation::new(0),
         }
     }
 
-    pub fn user_appears(&self, user: Arc<U>) -> Arc<ResourceUserData> {
-        let mut users = self.users.write().unwrap();
+    pub fn user_appears(&self) -> Arc<ResourceUserData> {
         let generation = self.current_generation.fetch_add(1, atomic::Ordering::Relaxed) + 1;
 
         let user_data = Arc::new(ResourceUserData {
             first_appearance_generation: Generation::new(generation),
         });
 
-        (*users).insert(PtrKey(user), user_data.clone());
         user_data
     }
 
@@ -322,37 +317,28 @@ mod test_resource_tracker {
 
     impl Resource for DummyResource {}
 
-    struct DummyUser {
-        id: u32,
-    }
-
-    impl ResourceUser for DummyUser {}
-
     #[test]
     fn test_resource_tracker() {
-        let tracker = ResourceTracker::<DummyResource, DummyUser>::new();
-
-        let user1 = Arc::new(DummyUser { id: 1 });
-        let user2 = Arc::new(DummyUser { id: 2 });
+        let tracker = ResourceTracker::<DummyResource>::new();
 
         let resource1 = Arc::new(DummyResource { id: 1 });
         let resource2 = Arc::new(DummyResource { id: 2 });
 
-        let user_data1 = tracker.user_appears(user1.clone());
+        let user1 = tracker.user_appears();
 
-        tracker.use_resource(user_data1.clone(), resource1.clone());
-        assert!(!tracker.is_resource_used_by_others_since_appearance(user_data1.clone(), resource1.clone()));
+        tracker.use_resource(user1.clone(), resource1.clone());
+        assert!(!tracker.is_resource_used_by_others_since_appearance(user1.clone(), resource1.clone()));
 
-        let user_data2 = tracker.user_appears(user2.clone());
-        tracker.use_resource(user_data2.clone(), resource1.clone());
-        assert!(tracker.is_resource_used_by_others_since_appearance(user_data1.clone(), resource1.clone()));
-        assert!(!tracker.is_resource_used_by_others_since_appearance(user_data2.clone(), resource1.clone()));
+        let user2 = tracker.user_appears();
+        tracker.use_resource(user2.clone(), resource1.clone());
+        assert!(tracker.is_resource_used_by_others_since_appearance(user1.clone(), resource1.clone()));
+        assert!(!tracker.is_resource_used_by_others_since_appearance(user2.clone(), resource1.clone()));
 
-        tracker.use_resource(user_data2.clone(), resource2.clone());
-        assert!(!tracker.is_resource_used_by_others_since_appearance(user_data2.clone(), resource2.clone()));
+        tracker.use_resource(user2.clone(), resource2.clone());
+        assert!(!tracker.is_resource_used_by_others_since_appearance(user2.clone(), resource2.clone()));
 
-        tracker.use_resource(user_data1.clone(), resource2.clone());
-        assert!(tracker.is_resource_used_by_others_since_appearance(user_data2.clone(), resource2.clone()));
-        assert!(tracker.is_resource_used_by_others_since_appearance(user_data1.clone(), resource2.clone()));
+        tracker.use_resource(user1.clone(), resource2.clone());
+        assert!(tracker.is_resource_used_by_others_since_appearance(user2.clone(), resource2.clone()));
+        assert!(tracker.is_resource_used_by_others_since_appearance(user1.clone(), resource2.clone()));
     }
 }
