@@ -20,15 +20,15 @@ use crate::common::ptr_key::PtrKey;
 
 type Generation = atomic::AtomicU64;
 
-trait Resource: {}
-trait ResourceUser: {}
+pub trait Resource: {}
+pub trait ResourceUser: {}
 
-struct UserData {
+pub struct ResourceUserData {
     first_appearance_generation: Generation,
 }
 
 struct Use {
-    user_data: Arc<UserData>,
+    user_data: Arc<ResourceUserData>,
     last_used: Generation,
 }
 
@@ -45,13 +45,13 @@ struct ResourceToUserList {
 // A structure to hold two ways to access writes
 struct UseStore<R: Resource> {
     by_resource: HashMap<PtrKey<R>, ResourceToUserList>,
-    by_resource_and_user: HashMap<(PtrKey<R>, PtrKey<UserData>), Arc<Use>>,
+    by_resource_and_user: HashMap<(PtrKey<R>, PtrKey<ResourceUserData>), Arc<Use>>,
 }
 
 impl<R: Resource> UseStore<R> {
     fn is_resource_used_by_others_since(
         &self,
-        user_data: &Arc<UserData>,
+        user_data: &Arc<ResourceUserData>,
         resource: Arc<R>,
         generation: u64
     ) -> bool {
@@ -71,7 +71,7 @@ impl<R: Resource> UseStore<R> {
 
     fn try_reuse(
         &self,
-        user_data: Arc<UserData>,
+        user_data: Arc<ResourceUserData>,
         resource: Arc<R>,
         generation: u64
     ) -> Option<Arc<Use>> {
@@ -90,7 +90,7 @@ impl<R: Resource> UseStore<R> {
 
     fn new_use(
         &mut self,
-        user_data: Arc<UserData>,
+        user_data: Arc<ResourceUserData>,
         resource: Arc<R>,
         generation: u64
     ) -> Arc<Use> {
@@ -146,10 +146,10 @@ mod use_store_tests {
     #[test]
     fn simple() {
         let resource = Arc::new(DummyResource { id: 1 });
-        let user_data = Arc::new(UserData {
+        let user_data = Arc::new(ResourceUserData {
             first_appearance_generation: Generation::new(1),
         });
-        let user_data2 = Arc::new(UserData {
+        let user_data2 = Arc::new(ResourceUserData {
             first_appearance_generation: Generation::new(2),
         });
 
@@ -160,7 +160,7 @@ mod use_store_tests {
 
         use_store.new_use(user_data.clone(), resource.clone(), 1);
 
-        let used_by_others = |use_store: &UseStore<DummyResource>, user: &Arc<UserData>, g: u64| {
+        let used_by_others = |use_store: &UseStore<DummyResource>, user: &Arc<ResourceUserData>, g: u64| {
             use_store.is_resource_used_by_others_since(
                 user,
                 resource.clone(),
@@ -184,7 +184,7 @@ mod use_store_tests {
     #[test]
     fn try_reuse() {
         let resource = Arc::new(DummyResource { id: 1 });
-        let user_data = Arc::new(UserData {
+        let user_data = Arc::new(ResourceUserData {
             first_appearance_generation: Generation::new(1),
         });
 
@@ -208,10 +208,10 @@ mod use_store_tests {
     fn multiple_resources() {
         let resource1 = Arc::new(DummyResource { id: 1 });
         let resource2 = Arc::new(DummyResource { id: 2 });
-        let user_data1 = Arc::new(UserData {
+        let user_data1 = Arc::new(ResourceUserData {
             first_appearance_generation: Generation::new(1),
         });
-        let user_data2 = Arc::new(UserData {
+        let user_data2 = Arc::new(ResourceUserData {
             first_appearance_generation: Generation::new(2),
         });
 
@@ -227,7 +227,7 @@ mod use_store_tests {
         assert_eq!(use_store.by_resource_and_user.len(), 2, "There should be two uses tracked");
 
         let used_by_others =
-            |user: &Arc<UserData>, resource: &Arc<DummyResource>, g: u64| {
+            |user: &Arc<ResourceUserData>, resource: &Arc<DummyResource>, g: u64| {
                 use_store.is_resource_used_by_others_since(
                     user,
                     resource.clone(),
@@ -249,14 +249,14 @@ mod use_store_tests {
 }
 
 // U is a user of the resource R
-struct ResourceTracker<R: Resource, U: ResourceUser> {
-    users: RwLock<HashMap<PtrKey<U>, Arc<UserData>>>,
+pub struct ResourceTracker<R: Resource, U: ResourceUser> {
+    users: RwLock<HashMap<PtrKey<U>, Arc<ResourceUserData>>>,
     use_store: RwLock<UseStore<R>>,
     current_generation: Generation,
 }
 
 impl<R: Resource, U: ResourceUser> ResourceTracker<R, U> {
-    fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             use_store: RwLock::new(UseStore {
                 by_resource: HashMap::new(),
@@ -267,11 +267,11 @@ impl<R: Resource, U: ResourceUser> ResourceTracker<R, U> {
         }
     }
 
-    fn user_appears(&self, user: Arc<U>) -> Arc<UserData> {
+    pub fn user_appears(&self, user: Arc<U>) -> Arc<ResourceUserData> {
         let mut users = self.users.write().unwrap();
         let generation = self.current_generation.fetch_add(1, atomic::Ordering::Relaxed) + 1;
 
-        let user_data = Arc::new(UserData {
+        let user_data = Arc::new(ResourceUserData {
             first_appearance_generation: Generation::new(generation),
         });
 
@@ -279,9 +279,9 @@ impl<R: Resource, U: ResourceUser> ResourceTracker<R, U> {
         user_data
     }
 
-    fn use_resource(
+    pub fn use_resource(
         &self,
-        user_data: Arc<UserData>,
+        user_data: Arc<ResourceUserData>,
         resource: Arc<R>
     ) -> Arc<Use> {
         let maybe_use = {
@@ -298,9 +298,9 @@ impl<R: Resource, U: ResourceUser> ResourceTracker<R, U> {
         }
     }
 
-    fn is_resource_used_by_others_since_appearance(
+    pub fn is_resource_used_by_others_since_appearance(
         &self,
-        user_data: Arc<UserData>,
+        user_data: Arc<ResourceUserData>,
         resource: Arc<R>
     ) -> bool {
         let use_store = self.use_store.read().unwrap();
