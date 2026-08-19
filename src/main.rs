@@ -43,6 +43,7 @@ use crate::FileLocation::Root;
 use crate::ViewRef::NoView;
 use crate::ViewRef::ViewName;
 use crate::common::args::CommonArgs;
+use crate::resource_tracker::MarkResult;
 use crate::resource_tracker::ResourceTracker;
 use crate::resource_tracker::ResourceUserRegistration;
 
@@ -808,12 +809,16 @@ impl Filesystem for HelloFS {
                     }
                 };
 
-                println!("write: file {} for \"{}\"", _ino, view.name);
-
-                self.write_tracker.mark(
+                let mark_result = self.write_tracker.mark(
                     view.write_tracker_registration.clone(),
                     Arc::new(_ino)
                 );
+
+                if matches!(mark_result, MarkResult::FirstMark) {
+                    view.consume_action(
+                        Action::Write { file: _ino }
+                    );
+                }
             }
             Err(e) => {
                 println!("write: Failed to pwrite: {}", e);

@@ -54,8 +54,8 @@ struct UseStore<R: Resource> {
 }
 
 pub enum MarkResult {
-    Marked,
-    MarkedAgain,
+    FirstMark,
+    RepeatedMark,
 }
 
 impl<R: Resource> UseStore<R> {
@@ -305,7 +305,7 @@ impl<R: Resource> ResourceTracker<R> {
         };
 
         if maybe_use.is_some() {
-            return MarkResult::MarkedAgain;
+            return MarkResult::RepeatedMark;
         }
 
         let mut use_store_slow =
@@ -318,7 +318,7 @@ impl<R: Resource> ResourceTracker<R> {
 
         user.marked_resources.push(resource.clone());
 
-        MarkResult::Marked
+        MarkResult::FirstMark
     }
 
     pub fn was_marked_by_others_since_registration(
@@ -358,7 +358,7 @@ use super::*;
         let user1 = tracker.register();
 
         let mark_result = tracker.mark(user1.clone(), resource1.clone());
-        assert!(matches!(mark_result, MarkResult::Marked));
+        assert!(matches!(mark_result, MarkResult::FirstMark));
         assert!(!tracker.was_marked_by_others_since_registration(user1.clone(), resource1.clone()));
         assert!(Arc::ptr_eq(&user1.marked_resources[0], &resource1));
 
@@ -366,13 +366,13 @@ use super::*;
         assert!(user2.marked_resources.get(0).is_none());
         let mark_result = tracker.mark(user2.clone(), resource1.clone());
         assert!(user2.marked_resources.get(0).is_some());
-        assert!(matches!(mark_result, MarkResult::Marked));
+        assert!(matches!(mark_result, MarkResult::FirstMark));
         assert!(tracker.was_marked_by_others_since_registration(user1.clone(), resource1.clone()));
         assert!(!tracker.was_marked_by_others_since_registration(user2.clone(), resource1.clone()));
 
         assert!(user1.marked_resources.get(1).is_none());
         let mark_result = tracker.mark(user2.clone(), resource2.clone());
-        assert!(matches!(mark_result, MarkResult::Marked));
+        assert!(matches!(mark_result, MarkResult::FirstMark));
         assert!(!tracker.was_marked_by_others_since_registration(user2.clone(), resource2.clone()));
 
         assert!(Arc::ptr_eq(&user1.marked_resources[0], &resource1));
@@ -382,7 +382,7 @@ use super::*;
         assert!(user2.marked_resources.get(2).is_none());
 
         let mark_result = tracker.mark(user1.clone(), resource2.clone());
-        assert!(matches!(mark_result, MarkResult::Marked));
+        assert!(matches!(mark_result, MarkResult::FirstMark));
         assert!(tracker.was_marked_by_others_since_registration(user2.clone(), resource2.clone()));
         assert!(tracker.was_marked_by_others_since_registration(user1.clone(), resource2.clone()));
 
@@ -394,6 +394,6 @@ use super::*;
         assert!(user2.marked_resources.get(2).is_none());
 
         let mark_result = tracker.mark(user1.clone(), resource1.clone());
-        assert!(matches!(mark_result, MarkResult::MarkedAgain));
+        assert!(matches!(mark_result, MarkResult::RepeatedMark));
     }
 }
