@@ -278,7 +278,7 @@ impl<R: Resource> ResourceTracker<R> {
         user
     }
 
-    pub fn track_use(
+    pub fn mark(
         &self,
         user: Arc<ResourceUserRegistration>,
         resource: Arc<R>
@@ -299,7 +299,7 @@ impl<R: Resource> ResourceTracker<R> {
         }
     }
 
-    pub fn used_by_others_since_registration(
+    pub fn was_marked_by_others_since_registration(
         &self,
         user: Arc<ResourceUserRegistration>,
         resource: Arc<R>
@@ -332,19 +332,19 @@ mod test_resource_tracker {
 
         let user1 = tracker.register();
 
-        tracker.track_use(user1.clone(), resource1.clone());
-        assert!(!tracker.used_by_others_since_registration(user1.clone(), resource1.clone()));
+        tracker.mark(user1.clone(), resource1.clone());
+        assert!(!tracker.was_marked_by_others_since_registration(user1.clone(), resource1.clone()));
 
         let user2 = tracker.register();
-        tracker.track_use(user2.clone(), resource1.clone());
-        assert!(tracker.used_by_others_since_registration(user1.clone(), resource1.clone()));
-        assert!(!tracker.used_by_others_since_registration(user2.clone(), resource1.clone()));
+        tracker.mark(user2.clone(), resource1.clone());
+        assert!(tracker.was_marked_by_others_since_registration(user1.clone(), resource1.clone()));
+        assert!(!tracker.was_marked_by_others_since_registration(user2.clone(), resource1.clone()));
 
-        tracker.track_use(user2.clone(), resource2.clone());
-        assert!(!tracker.used_by_others_since_registration(user2.clone(), resource2.clone()));
+        tracker.mark(user2.clone(), resource2.clone());
+        assert!(!tracker.was_marked_by_others_since_registration(user2.clone(), resource2.clone()));
 
-        tracker.track_use(user1.clone(), resource2.clone());
-        assert!(tracker.used_by_others_since_registration(user2.clone(), resource2.clone()));
-        assert!(tracker.used_by_others_since_registration(user1.clone(), resource2.clone()));
+        tracker.mark(user1.clone(), resource2.clone());
+        assert!(tracker.was_marked_by_others_since_registration(user2.clone(), resource2.clone()));
+        assert!(tracker.was_marked_by_others_since_registration(user1.clone(), resource2.clone()));
     }
 }
