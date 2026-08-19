@@ -43,6 +43,8 @@ use crate::FileLocation::Root;
 use crate::ViewRef::NoView;
 use crate::ViewRef::ViewName;
 use crate::common::args::CommonArgs;
+use crate::resource_tracker::ResourceTracker;
+use crate::resource_tracker::ResourceUserRegistration;
 
 mod resource_tracker;
 
@@ -314,6 +316,7 @@ struct View {
     name: String,
 
     actions: boxcar::Vec<Arc<Action>>,
+    write_tracker_registration: Arc<ResourceUserRegistration>,
 }
 
 impl View {
@@ -364,13 +367,15 @@ struct HelloFS {
     next_thread_index: AtomicUsize,
 
     inode_mapping: InodeMapping,
-    views: HashMap<String, View>,
+    views: HashMap<String, Arc<View>>,
 
     open_files: OpenFiles,
+
+    write_tracker: ResourceTracker<INodeNo>,
 }
 
 impl HelloFS {
-    fn resolve_view_ref(&self, view_ref: &ViewRef) -> Result<&View, String> {
+    fn resolve_view_ref(&self, view_ref: &ViewRef) -> Result<Arc<View>, String> {
         let ViewName(view_name) = view_ref else {
             return Err("ViewRef has no view name.".to_owned());
         };
@@ -380,7 +385,7 @@ impl HelloFS {
             return Err(format!("View {} not found.", view_name));
         };
 
-        Ok(view)
+        Ok(view.clone())
     }
 
     fn stats_content(&self) -> String {
@@ -796,11 +801,19 @@ impl Filesystem for HelloFS {
                 reply.written(n as u32);
 
                 let view_ref = self.inode_mapping.get_view_ref(&_ino);
-                let view_str = match view_ref {
-                    NoView => "None".to_string(),
-                    ViewName(s) => s.clone()
+                let view = match self.resolve_view_ref(&view_ref) {
+                    Ok(view) => view,
+                    Err(e) => {
+                        panic!("Failed to resolve view ref: {}", e);
+                    }
                 };
-                println!("write: file {} for \"{}\"", _ino, view_str);
+
+                println!("write: file {} for \"{}\"", _ino, view.name);
+
+                self.write_tracker.mark(
+                    view.write_tracker_registration.clone(),
+                    Arc::new(_ino)
+                );
             }
             Err(e) => {
                 println!("write: Failed to pwrite: {}", e);
@@ -858,6 +871,8 @@ fn main() {
         next_fuse_ino: MAX_STATIC_FUSE_ENTRIES,
     }));
 
+    let resource_tracker: ResourceTracker<INodeNo> = ResourceTracker::new();
+
     let names = vec!["test", "test2"];
     let views = names.into_iter().map(|name| {
         // Open dir fd
@@ -881,8 +896,9 @@ fn main() {
             main_ino: main_ino,
             name: name.to_string(),
             actions: boxcar::Vec::new(),
+            write_tracker_registration: resource_tracker.register(),
         };
-        (name.to_string(), test_view)
+        (name.to_string(), Arc::new(test_view))
     }).collect::<HashMap<_, _>>();
 
     let fs = HelloFS {
@@ -897,7 +913,9 @@ fn main() {
         open_files: OpenFiles {
             open_fds: Mutex::new(HashMap::new()),
             current_fh: AtomicU64::new(0),
-        }
+        },
+
+        write_tracker: resource_tracker,
     };
 
     fuser::mount(fs, &args.common_args.mount_point, &cfg).unwrap();
