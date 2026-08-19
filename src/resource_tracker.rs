@@ -22,7 +22,7 @@ use crate::common::ptr_key::PtrKey;
 
 type Generation = atomic::AtomicU64;
 
-pub trait Resource: {}
+pub trait Resource: Eq + std::hash::Hash {}
 
 impl Resource for INodeNo {}
 
@@ -49,8 +49,8 @@ struct ResourceToUserList<R: Resource> {
 
 // A structure to hold two ways to access writes
 struct UseStore<R: Resource> {
-    by_resource: HashMap<PtrKey<R>, ResourceToUserList<R>>,
-    by_resource_and_user: HashMap<(PtrKey<R>, PtrKey<ResourceUserRegistration<R>>), Arc<Use<R>>>,
+    by_resource: HashMap<Arc<R>, ResourceToUserList<R>>,
+    by_resource_and_user: HashMap<(Arc<R>, PtrKey<ResourceUserRegistration<R>>), Arc<Use<R>>>,
 }
 
 pub enum MarkResult {
@@ -66,7 +66,7 @@ impl<R: Resource> UseStore<R> {
         generation: u64
     ) -> bool {
         if let Some(resource_to_user_list)
-            = self.by_resource.get(&PtrKey(resource)) {
+            = self.by_resource.get(&resource) {
             for (_, use_) in resource_to_user_list.users.iter() {
                 if Arc::ptr_eq(user, &use_.clone().user) {
                     continue;
@@ -86,7 +86,7 @@ impl<R: Resource> UseStore<R> {
         generation: u64
     ) -> Option<Arc<Use<R>>> {
         let use_key =
-            (PtrKey(resource.clone()), PtrKey(user.clone()));
+            (resource, PtrKey(user.clone()));
         let maybe_use = self.by_resource_and_user.get(&use_key);
 
         match maybe_use {
@@ -105,7 +105,7 @@ impl<R: Resource> UseStore<R> {
         generation: u64
     ) -> Arc<Use<R>> {
         let use_key =
-            (PtrKey(resource.clone()), PtrKey(user.clone()));
+            (resource.clone(), PtrKey(user.clone()));
         let maybe_use = self.by_resource_and_user.get(&use_key);
 
         let use_ = match maybe_use {
@@ -135,7 +135,7 @@ impl<R: Resource> UseStore<R> {
     }
 
     fn _ensure_resource_exists(&mut self, resource: Arc<R>) -> &mut ResourceToUserList<R> {
-        self.by_resource.entry(PtrKey(resource))
+        self.by_resource.entry(resource)
             .or_insert(ResourceToUserList {
                 users: boxcar::Vec::new(),
             })
@@ -148,6 +148,7 @@ mod use_store_tests {
     // Note this useful idiom: importing names from outer (for mod tests) scope.
     use super::*;
 
+    #[derive(Eq, Hash, PartialEq)]
     struct DummyResource {
         id: u32,
     }
@@ -340,6 +341,7 @@ mod test_resource_tracker {
 
 use super::*;
 
+    #[derive(Eq, Hash, PartialEq)]
     struct DummyResource {
         id: u32,
     }
