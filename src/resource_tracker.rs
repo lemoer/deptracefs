@@ -26,29 +26,31 @@ pub trait Resource: {}
 
 impl Resource for INodeNo {}
 
-pub struct ResourceUserRegistration {
+pub struct ResourceUserRegistration<R: Resource> {
     registered_at: Generation,
+    marked_resources: boxcar::Vec<Arc<R>>,
 }
 
-struct Use {
-    user: Arc<ResourceUserRegistration>,
+struct Use<R: Resource> {
+    resource: Arc<R>,
+    user: Arc<ResourceUserRegistration<R>>,
     last_used: Generation,
 }
 
-impl Use {
+impl<R: Resource> Use<R> {
     fn used_again(&self, generation: u64) {
         self.last_used.store(generation, Relaxed);
     }
 }
 
-struct ResourceToUserList {
-    users: boxcar::Vec<Arc<Use>>,
+struct ResourceToUserList<R: Resource> {
+    users: boxcar::Vec<Arc<Use<R>>>,
 }
 
 // A structure to hold two ways to access writes
 struct UseStore<R: Resource> {
-    by_resource: HashMap<PtrKey<R>, ResourceToUserList>,
-    by_resource_and_user: HashMap<(PtrKey<R>, PtrKey<ResourceUserRegistration>), Arc<Use>>,
+    by_resource: HashMap<PtrKey<R>, ResourceToUserList<R>>,
+    by_resource_and_user: HashMap<(PtrKey<R>, PtrKey<ResourceUserRegistration<R>>), Arc<Use<R>>>,
 }
 
 pub enum MarkResult {
@@ -59,7 +61,7 @@ pub enum MarkResult {
 impl<R: Resource> UseStore<R> {
     fn was_used_by_others_since(
         &self,
-        user: &Arc<ResourceUserRegistration>,
+        user: &Arc<ResourceUserRegistration<R>>,
         resource: Arc<R>,
         generation: u64
     ) -> bool {
@@ -79,10 +81,10 @@ impl<R: Resource> UseStore<R> {
 
     fn try_reuse(
         &self,
-        user: Arc<ResourceUserRegistration>,
+        user: Arc<ResourceUserRegistration<R>>,
         resource: Arc<R>,
         generation: u64
-    ) -> Option<Arc<Use>> {
+    ) -> Option<Arc<Use<R>>> {
         let use_key =
             (PtrKey(resource.clone()), PtrKey(user.clone()));
         let maybe_use = self.by_resource_and_user.get(&use_key);
@@ -98,10 +100,10 @@ impl<R: Resource> UseStore<R> {
 
     fn new_use(
         &mut self,
-        user: Arc<ResourceUserRegistration>,
+        user: Arc<ResourceUserRegistration<R>>,
         resource: Arc<R>,
         generation: u64
-    ) -> Arc<Use> {
+    ) -> Arc<Use<R>> {
         let use_key =
             (PtrKey(resource.clone()), PtrKey(user.clone()));
         let maybe_use = self.by_resource_and_user.get(&use_key);
@@ -113,6 +115,7 @@ impl<R: Resource> UseStore<R> {
             },
             None => {
                 let new_use = Arc::new(Use {
+                    resource: resource.clone(),
                     user: user.clone(),
                     last_used: Generation::new(generation),
                 });
@@ -131,7 +134,7 @@ impl<R: Resource> UseStore<R> {
         use_
     }
 
-    fn _ensure_resource_exists(&mut self, resource: Arc<R>) -> &mut ResourceToUserList {
+    fn _ensure_resource_exists(&mut self, resource: Arc<R>) -> &mut ResourceToUserList<R> {
         self.by_resource.entry(PtrKey(resource))
             .or_insert(ResourceToUserList {
                 users: boxcar::Vec::new(),
@@ -156,9 +159,12 @@ mod use_store_tests {
         let resource = Arc::new(DummyResource { id: 1 });
         let user = Arc::new(ResourceUserRegistration {
             registered_at: Generation::new(1),
+            marked_resources: boxcar::Vec::new(),
+
         });
         let user2 = Arc::new(ResourceUserRegistration {
             registered_at: Generation::new(2),
+            marked_resources: boxcar::Vec::new(),
         });
 
         let mut use_store = UseStore::<DummyResource> {
@@ -168,7 +174,7 @@ mod use_store_tests {
 
         use_store.new_use(user.clone(), resource.clone(), 1);
 
-        let used_by_others = |use_store: &UseStore<DummyResource>, user: &Arc<ResourceUserRegistration>, g: u64| {
+        let used_by_others = |use_store: &UseStore<DummyResource>, user, g: u64| {
             use_store.was_used_by_others_since(
                 user,
                 resource.clone(),
@@ -192,8 +198,9 @@ mod use_store_tests {
     #[test]
     fn try_reuse() {
         let resource = Arc::new(DummyResource { id: 1 });
-        let user = Arc::new(ResourceUserRegistration {
+        let user = Arc::new(ResourceUserRegistration::<DummyResource> {
             registered_at: Generation::new(1),
+            marked_resources: boxcar::Vec::new(),
         });
 
         let mut use_store = UseStore::<DummyResource> {
@@ -216,11 +223,13 @@ mod use_store_tests {
     fn multiple_resources() {
         let resource1 = Arc::new(DummyResource { id: 1 });
         let resource2 = Arc::new(DummyResource { id: 2 });
-        let user1 = Arc::new(ResourceUserRegistration {
+        let user1 = Arc::new(ResourceUserRegistration::<DummyResource> {
             registered_at: Generation::new(1),
+            marked_resources: boxcar::Vec::new(),
         });
-        let user2 = Arc::new(ResourceUserRegistration {
+        let user2 = Arc::new(ResourceUserRegistration::<DummyResource> {
             registered_at: Generation::new(2),
+            marked_resources: boxcar::Vec::new(),
         });
 
         let mut use_store = UseStore::<DummyResource> {
@@ -235,7 +244,7 @@ mod use_store_tests {
         assert_eq!(use_store.by_resource_and_user.len(), 2, "There should be two uses tracked");
 
         let used_by_others =
-            |user: &Arc<ResourceUserRegistration>, resource: &Arc<DummyResource>, g: u64| {
+            |user: &Arc<ResourceUserRegistration<DummyResource>>, resource: &Arc<DummyResource>, g: u64| {
                 use_store.was_used_by_others_since(
                     user,
                     resource.clone(),
@@ -273,11 +282,12 @@ impl<R: Resource> ResourceTracker<R> {
         }
     }
 
-    pub fn register(&self) -> Arc<ResourceUserRegistration> {
+    pub fn register(&self) -> Arc<ResourceUserRegistration<R>> {
         let generation = self.current_generation.fetch_add(1, atomic::Ordering::Relaxed) + 1;
 
         let user = Arc::new(ResourceUserRegistration {
             registered_at: Generation::new(generation),
+            marked_resources: boxcar::Vec::new(),
         });
 
         user
@@ -285,7 +295,7 @@ impl<R: Resource> ResourceTracker<R> {
 
     pub fn mark(
         &self,
-        user: Arc<ResourceUserRegistration>,
+        user: Arc<ResourceUserRegistration<R>>,
         resource: Arc<R>
     ) -> MarkResult {
         let maybe_use = {
@@ -304,12 +314,15 @@ impl<R: Resource> ResourceTracker<R> {
             resource.clone(),
             self.current_generation.load(Relaxed)
         );
+
+        user.marked_resources.push(resource.clone());
+
         MarkResult::Marked
     }
 
     pub fn was_marked_by_others_since_registration(
         &self,
-        user: Arc<ResourceUserRegistration>,
+        user: Arc<ResourceUserRegistration<R>>,
         resource: Arc<R>
     ) -> bool {
         let use_store = self.use_store.read().unwrap();
@@ -323,7 +336,9 @@ impl<R: Resource> ResourceTracker<R> {
 
 #[cfg(test)]
 mod test_resource_tracker {
-    use super::*;
+    use std::assert_matches;
+
+use super::*;
 
     struct DummyResource {
         id: u32,
@@ -343,21 +358,38 @@ mod test_resource_tracker {
         let mark_result = tracker.mark(user1.clone(), resource1.clone());
         assert!(matches!(mark_result, MarkResult::Marked));
         assert!(!tracker.was_marked_by_others_since_registration(user1.clone(), resource1.clone()));
+        assert!(Arc::ptr_eq(&user1.marked_resources[0], &resource1));
 
         let user2 = tracker.register();
+        assert!(user2.marked_resources.get(0).is_none());
         let mark_result = tracker.mark(user2.clone(), resource1.clone());
+        assert!(user2.marked_resources.get(0).is_some());
         assert!(matches!(mark_result, MarkResult::Marked));
         assert!(tracker.was_marked_by_others_since_registration(user1.clone(), resource1.clone()));
         assert!(!tracker.was_marked_by_others_since_registration(user2.clone(), resource1.clone()));
 
+        assert!(user1.marked_resources.get(1).is_none());
         let mark_result = tracker.mark(user2.clone(), resource2.clone());
         assert!(matches!(mark_result, MarkResult::Marked));
         assert!(!tracker.was_marked_by_others_since_registration(user2.clone(), resource2.clone()));
+
+        assert!(Arc::ptr_eq(&user1.marked_resources[0], &resource1));
+        assert!(&user1.marked_resources.get(1).is_none());
+        assert!(Arc::ptr_eq(&user2.marked_resources[0], &resource1));
+        assert!(Arc::ptr_eq(&user2.marked_resources[1], &resource2));
+        assert!(user2.marked_resources.get(2).is_none());
 
         let mark_result = tracker.mark(user1.clone(), resource2.clone());
         assert!(matches!(mark_result, MarkResult::Marked));
         assert!(tracker.was_marked_by_others_since_registration(user2.clone(), resource2.clone()));
         assert!(tracker.was_marked_by_others_since_registration(user1.clone(), resource2.clone()));
+
+        assert!(Arc::ptr_eq(&user1.marked_resources[0], &resource1));
+        assert!(Arc::ptr_eq(&user1.marked_resources[1], &resource2));
+        assert!(user1.marked_resources.get(2).is_none());
+        assert!(Arc::ptr_eq(&user2.marked_resources[0], &resource1));
+        assert!(Arc::ptr_eq(&user2.marked_resources[1], &resource2));
+        assert!(user2.marked_resources.get(2).is_none());
 
         let mark_result = tracker.mark(user1.clone(), resource1.clone());
         assert!(matches!(mark_result, MarkResult::MarkedAgain));

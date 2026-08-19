@@ -316,7 +316,7 @@ struct View {
     name: String,
 
     actions: boxcar::Vec<Arc<Action>>,
-    write_tracker_registration: Arc<ResourceUserRegistration>,
+    write_tracker_registration: Arc<ResourceUserRegistration<INodeNo>>,
 }
 
 impl View {
