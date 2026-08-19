@@ -27,7 +27,7 @@ pub trait Resource: {}
 impl Resource for INodeNo {}
 
 pub struct ResourceUserRegistration {
-    first_appearance_generation: Generation,
+    registered_at: Generation,
 }
 
 struct Use {
@@ -52,7 +52,7 @@ struct UseStore<R: Resource> {
 }
 
 impl<R: Resource> UseStore<R> {
-    fn is_resource_used_by_others_since(
+    fn was_used_by_others_since(
         &self,
         user: &Arc<ResourceUserRegistration>,
         resource: Arc<R>,
@@ -150,10 +150,10 @@ mod use_store_tests {
     fn simple() {
         let resource = Arc::new(DummyResource { id: 1 });
         let user = Arc::new(ResourceUserRegistration {
-            first_appearance_generation: Generation::new(1),
+            registered_at: Generation::new(1),
         });
         let user2 = Arc::new(ResourceUserRegistration {
-            first_appearance_generation: Generation::new(2),
+            registered_at: Generation::new(2),
         });
 
         let mut use_store = UseStore::<DummyResource> {
@@ -164,7 +164,7 @@ mod use_store_tests {
         use_store.new_use(user.clone(), resource.clone(), 1);
 
         let used_by_others = |use_store: &UseStore<DummyResource>, user: &Arc<ResourceUserRegistration>, g: u64| {
-            use_store.is_resource_used_by_others_since(
+            use_store.was_used_by_others_since(
                 user,
                 resource.clone(),
                 g
@@ -188,7 +188,7 @@ mod use_store_tests {
     fn try_reuse() {
         let resource = Arc::new(DummyResource { id: 1 });
         let user = Arc::new(ResourceUserRegistration {
-            first_appearance_generation: Generation::new(1),
+            registered_at: Generation::new(1),
         });
 
         let mut use_store = UseStore::<DummyResource> {
@@ -212,10 +212,10 @@ mod use_store_tests {
         let resource1 = Arc::new(DummyResource { id: 1 });
         let resource2 = Arc::new(DummyResource { id: 2 });
         let user1 = Arc::new(ResourceUserRegistration {
-            first_appearance_generation: Generation::new(1),
+            registered_at: Generation::new(1),
         });
         let user2 = Arc::new(ResourceUserRegistration {
-            first_appearance_generation: Generation::new(2),
+            registered_at: Generation::new(2),
         });
 
         let mut use_store = UseStore::<DummyResource> {
@@ -231,7 +231,7 @@ mod use_store_tests {
 
         let used_by_others =
             |user: &Arc<ResourceUserRegistration>, resource: &Arc<DummyResource>, g: u64| {
-                use_store.is_resource_used_by_others_since(
+                use_store.was_used_by_others_since(
                     user,
                     resource.clone(),
                     g
@@ -272,7 +272,7 @@ impl<R: Resource> ResourceTracker<R> {
         let generation = self.current_generation.fetch_add(1, atomic::Ordering::Relaxed) + 1;
 
         let user = Arc::new(ResourceUserRegistration {
-            first_appearance_generation: Generation::new(generation),
+            registered_at: Generation::new(generation),
         });
 
         user
@@ -299,16 +299,16 @@ impl<R: Resource> ResourceTracker<R> {
         }
     }
 
-    pub fn is_resource_used_by_others_since_appearance(
+    pub fn used_by_others_since_registration(
         &self,
         user: Arc<ResourceUserRegistration>,
         resource: Arc<R>
     ) -> bool {
         let use_store = self.use_store.read().unwrap();
-        use_store.is_resource_used_by_others_since(
+        use_store.was_used_by_others_since(
             &user,
             resource.clone(),
-            user.first_appearance_generation.load(Relaxed)
+            user.registered_at.load(Relaxed)
         )
     }
 }
@@ -333,18 +333,18 @@ mod test_resource_tracker {
         let user1 = tracker.register();
 
         tracker.track_use(user1.clone(), resource1.clone());
-        assert!(!tracker.is_resource_used_by_others_since_appearance(user1.clone(), resource1.clone()));
+        assert!(!tracker.used_by_others_since_registration(user1.clone(), resource1.clone()));
 
         let user2 = tracker.register();
         tracker.track_use(user2.clone(), resource1.clone());
-        assert!(tracker.is_resource_used_by_others_since_appearance(user1.clone(), resource1.clone()));
-        assert!(!tracker.is_resource_used_by_others_since_appearance(user2.clone(), resource1.clone()));
+        assert!(tracker.used_by_others_since_registration(user1.clone(), resource1.clone()));
+        assert!(!tracker.used_by_others_since_registration(user2.clone(), resource1.clone()));
 
         tracker.track_use(user2.clone(), resource2.clone());
-        assert!(!tracker.is_resource_used_by_others_since_appearance(user2.clone(), resource2.clone()));
+        assert!(!tracker.used_by_others_since_registration(user2.clone(), resource2.clone()));
 
         tracker.track_use(user1.clone(), resource2.clone());
-        assert!(tracker.is_resource_used_by_others_since_appearance(user2.clone(), resource2.clone()));
-        assert!(tracker.is_resource_used_by_others_since_appearance(user1.clone(), resource2.clone()));
+        assert!(tracker.used_by_others_since_registration(user2.clone(), resource2.clone()));
+        assert!(tracker.used_by_others_since_registration(user1.clone(), resource2.clone()));
     }
 }
