@@ -21,7 +21,7 @@ use crate::common::ptr_key::PtrKey;
 type Generation = atomic::AtomicU64;
 
 trait Resource: {}
-trait User: {}
+trait ResourceUser: {}
 
 struct UserData {
     first_appearance_generation: Generation,
@@ -249,13 +249,13 @@ mod use_store_tests {
 }
 
 // U is a user of the resource R
-struct ResourceTracker<R: Resource, U: User> {
+struct ResourceTracker<R: Resource, U: ResourceUser> {
     users: RwLock<HashMap<PtrKey<U>, Arc<UserData>>>,
     use_store: RwLock<UseStore<R>>,
     current_generation: Generation,
 }
 
-impl<R: Resource, U: User> ResourceTracker<R, U> {
+impl<R: Resource, U: ResourceUser> ResourceTracker<R, U> {
     fn new() -> Self {
         Self {
             use_store: RwLock::new(UseStore {
@@ -326,7 +326,7 @@ mod test_resource_tracker {
         id: u32,
     }
 
-    impl User for DummyUser {}
+    impl ResourceUser for DummyUser {}
 
     #[test]
     fn test_resource_tracker() {
