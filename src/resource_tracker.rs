@@ -274,22 +274,24 @@ impl<R: Resource> ResourceTracker<R> {
         user_data
     }
 
-    pub fn use_resource(
+    pub fn track_use(
         &self,
         user_data: Arc<ResourceUserData>,
         resource: Arc<R>
-    ) -> Arc<Use> {
+    ) {
         let maybe_use = {
             let use_store_fast = self.use_store.read().unwrap();
             use_store_fast.try_reuse(user_data.clone(), resource.clone(), self.current_generation.load(Relaxed))
         };
 
-        match maybe_use {
-            Some(use_) => use_,
-            None => {
-                let mut use_store_slow = self.use_store.write().unwrap();
-                use_store_slow.new_use(user_data.clone(), resource.clone(), self.current_generation.load(Relaxed))
-            }
+        if maybe_use.is_none() {
+            let mut use_store_slow =
+                self.use_store.write().unwrap();
+            use_store_slow.new_use(
+                user_data.clone(),
+                resource.clone(),
+                self.current_generation.load(Relaxed)
+            );
         }
     }
 
@@ -326,18 +328,18 @@ mod test_resource_tracker {
 
         let user1 = tracker.user_appears();
 
-        tracker.use_resource(user1.clone(), resource1.clone());
+        tracker.track_use(user1.clone(), resource1.clone());
         assert!(!tracker.is_resource_used_by_others_since_appearance(user1.clone(), resource1.clone()));
 
         let user2 = tracker.user_appears();
-        tracker.use_resource(user2.clone(), resource1.clone());
+        tracker.track_use(user2.clone(), resource1.clone());
         assert!(tracker.is_resource_used_by_others_since_appearance(user1.clone(), resource1.clone()));
         assert!(!tracker.is_resource_used_by_others_since_appearance(user2.clone(), resource1.clone()));
 
-        tracker.use_resource(user2.clone(), resource2.clone());
+        tracker.track_use(user2.clone(), resource2.clone());
         assert!(!tracker.is_resource_used_by_others_since_appearance(user2.clone(), resource2.clone()));
 
-        tracker.use_resource(user1.clone(), resource2.clone());
+        tracker.track_use(user1.clone(), resource2.clone());
         assert!(tracker.is_resource_used_by_others_since_appearance(user2.clone(), resource2.clone()));
         assert!(tracker.is_resource_used_by_others_since_appearance(user1.clone(), resource2.clone()));
     }
