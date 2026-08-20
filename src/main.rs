@@ -40,6 +40,7 @@ use nix::fcntl::OFlag;
 use nix::sys::stat::Mode;
 
 use crate::FileLocation::Root;
+use crate::INodeScope::InsideView;
 use crate::ViewRef::NoView;
 use crate::ViewRef::ViewName;
 use crate::common::args::CommonArgs;
@@ -377,7 +378,24 @@ struct HelloFS {
     read_tracker: ResourceTracker<INodeNo>,
 }
 
+enum INodeScope {
+    NoScope,
+    InsideView(Arc<View>),
+}
+
 impl HelloFS {
+    fn inode_scope(&self, ino: INodeNo) -> INodeScope {
+        let view_ref = self.inode_mapping.get_view_ref(&ino);
+        if matches!(view_ref, NoView) {
+            return INodeScope::NoScope;
+        }
+
+        match self.resolve_view_ref(&view_ref) {
+            Ok(view) => INodeScope::InsideView(view),
+            Err(err) => panic!("Bug: {}", err),
+        }
+    }
+
     fn new_action(&self, view: &View, action: Action) {
         let is_first = match action {
             Action::Read { file: ino } => {
@@ -411,7 +429,7 @@ impl HelloFS {
 
         let maybe_view = self.views.get(view_name);
         let Some(view) = maybe_view else {
-            return Err(format!("View {} not found.", view_name));
+            return Err(format!("Failed to resolve view {}.", view_name));
         };
 
         Ok(view.clone())
@@ -754,61 +772,60 @@ impl Filesystem for HelloFS {
         _lock_owner: Option<LockOwner>,
         reply: ReplyData,
     ) {
-        let thread_idx = THREAD_INDEX.with(|idx| match idx.get() {
-            Some(i) => i,
-            None => {
-                let new_idx = self.next_thread_index.fetch_add(1, Ordering::SeqCst);
-                idx.set(Some(new_idx));
-                new_idx
-            }
-        });
-        if thread_idx < self.reads_per_thread.len() {
-            self.reads_per_thread[thread_idx].fetch_add(1, Ordering::Relaxed);
+        match self.inode_scope(ino) {
+            INodeScope::NoScope => {
+                println!("read: Inode {} is not inside a view.", ino.0);
+                let thread_idx = THREAD_INDEX.with(|idx| match idx.get() {
+                    Some(i) => i,
+                    None => {
+                        let new_idx = self.next_thread_index.fetch_add(1, Ordering::SeqCst);
+                        idx.set(Some(new_idx));
+                        new_idx
+                    }
+                });
+                if thread_idx < self.reads_per_thread.len() {
+                    self.reads_per_thread[thread_idx].fetch_add(1, Ordering::Relaxed);
+                }
+                if u64::from(ino) == 2 {
+                    reply.data(&HELLO_TXT_CONTENT.as_bytes()[offset as usize..]);
+                } else if u64::from(ino) == 3 {
+                    let content = self.stats_content();
+                    let bytes = content.as_bytes();
+                    if offset as usize >= bytes.len() {
+                        reply.data(&[]);
+                    } else {
+                        reply.data(&bytes[offset as usize..]);
+                    }
+                } else {
+                    panic!("read: Inode {} is not handled in NoScope.", ino.0);
+                }
+            },
+            INodeScope::InsideView(view) => {
+                let maybe_fd = self.open_files.get(fh);
+
+                let Some(fd) = maybe_fd else {
+                    println!("read: File handle {} not found in open files.", fh.0);
+                    reply.error(Errno::EBADF);
+                    return;
+                };
+
+                self.new_action(&view, Action::Read { file: ino });
+
+                // read the data into a buffer and return it
+                let mut buf = vec![0u8; size as usize];
+                let res = nix::sys::uio::pread(
+                    fd.as_fd(), &mut buf, offset as i64);
+                match res {
+                    Ok(n) => {
+                        reply.data(&buf[..n]);
+                    }
+                    Err(e) => {
+                        println!("read: Failed to pread: {}", e);
+                        reply.error(Errno::from_i32(-(e as i32)));
+                    }
+                }
+            },
         }
-        if u64::from(ino) == 2 {
-            reply.data(&HELLO_TXT_CONTENT.as_bytes()[offset as usize..]);
-        } else if u64::from(ino) == 3 {
-            let content = self.stats_content();
-            let bytes = content.as_bytes();
-            if offset as usize >= bytes.len() {
-                reply.data(&[]);
-            } else {
-                reply.data(&bytes[offset as usize..]);
-            }
-        } else {
-            let maybe_fd = self.open_files.get(fh);
-
-            let Some(fd) = maybe_fd else {
-                println!("read: File handle {} not found in open files.", fh.0);
-                reply.error(Errno::EBADF);
-                return;
-            };
-
-            let view_ref = self.inode_mapping.get_view_ref(&ino);
-            let view = match self.resolve_view_ref(&view_ref) {
-                Ok(view) => view,
-                Err(e) => {
-                    panic!("Failed to resolve view ref: {}", e);
-                }
-            };
-
-            self.new_action(&view, Action::Read { file: ino });
-
-            // read the data into a buffer and return it
-            let mut buf = vec![0u8; size as usize];
-            let res = nix::sys::uio::pread(
-                fd.as_fd(), &mut buf, offset as i64);
-            match res {
-                Ok(n) => {
-                    reply.data(&buf[..n]);
-                }
-                Err(e) => {
-                    println!("read: Failed to pread: {}", e);
-                    reply.error(Errno::from_i32(-(e as i32)));
-                }
-            }
-        }
-
     }
 
     fn write(
