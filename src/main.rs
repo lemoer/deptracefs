@@ -581,112 +581,112 @@ impl HelloFS {
 
 impl Filesystem for HelloFS {
     fn lookup(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
-        if u64::from(parent) == 1 && name.to_str() == Some("hello.txt") {
-            reply.entry(&TTL, &HELLO_TXT_ATTR, fuser::Generation(0));
-            return;
-        } else if u64::from(parent) == 1 && name.to_str() == Some("stats-per-thread") {
-            let content = self.stats_content();
-            let mut attr = STATS_PER_THREAD_ATTR;
-            attr.size = content.len() as u64;
-            // Must use zero TTL, otherwise previous size is cached.
-            reply.entry(&Duration::ZERO, &attr, fuser::Generation(0));
-            return;
-        } 
-        
-        if u64::from(parent) == 1 {
-            for (view_name, view) in &self.views {
-                if view_name == name.to_str().unwrap() {
-                
-                    let res = self.inode_mapping.maybe_with_path_fd(view.main_ino, |fd| {
-                        nix::sys::stat::fstat(fd)
-                    });
-
-                    let stat_result = res.expect(
-                        "Bug: The main dir inode should always be known.");
-
-                    let Ok(stat) = stat_result else {
-                        reply.error(Errno::ENOENT);
-                        return;
-                    };
-
-                    let fuser_stat = stat_to_fuser_stat(&view.main_ino, &stat);
-
-                    reply.entry(&TTL, &fuser_stat, fuser::Generation(0));
+        match self.inode_scope(parent) {
+            INodeScope::NoScope => {
+                if u64::from(parent) == 1 && name.to_str() == Some("hello.txt") {
+                    reply.entry(&TTL, &HELLO_TXT_ATTR, fuser::Generation(0));
+                    return;
+                } else if u64::from(parent) == 1 && name.to_str() == Some("stats-per-thread") {
+                    let content = self.stats_content();
+                    let mut attr = STATS_PER_THREAD_ATTR;
+                    attr.size = content.len() as u64;
+                    // Must use zero TTL, otherwise previous size is cached.
+                    reply.entry(&Duration::ZERO, &attr, fuser::Generation(0));
                     return;
                 }
-            }
-        }
-        
-        // Fall through to the lower filesystem for other lookups
-        let res = self.inode_mapping.maybe_with_path_fd(parent, |parent_fd| {
-            nix::sys::stat::fstatat(
-                parent_fd, 
-                name, 
-                nix::fcntl::AtFlags::empty()
-            )
-        });
- 
-        let Some(stat_result) = res else {
-            println!("Parent inode {} not found in mapping.", parent.0);
-            reply.error(Errno::ENOENT);
-            return;
-        };
 
+                if u64::from(parent) == 1 {
+                    for (view_name, view) in &self.views {
+                        if view_name != name.to_str().unwrap() {
+                            continue;
+                        }
 
-        let parent_view_ref = self.inode_mapping.get_view_ref(&parent);
-        // view of parent becomes view of child.
-        let view_ref = parent_view_ref;
-        let view = match self.resolve_view_ref(&view_ref) {
-            Ok(view) => view,
-            Err(e) => {
-                panic!("Failed to resolve view ref: {}", e);
-            }
-        };
+                        let res = self.inode_mapping.maybe_with_path_fd(view.main_ino, |fd| {
+                            nix::sys::stat::fstat(fd)
+                        });
 
-        let Ok(stat) = stat_result else {
-            view.consume_action(
-                Action::FailedLookup {
-                    parent,
-                    name: name.to_str().unwrap().to_string()
-                }
-            );
+                        let stat_result = res.expect(
+                            "Bug: The main dir inode should always be known.");
 
-            println!("Failed to stat entry: {:?}", name);
-            reply.error(Errno::ENOENT);
-            return;
-        };
+                        let Ok(stat) = stat_result else {
+                            reply.error(Errno::ENOENT);
+                            return;
+                        };
 
-        let lower_id = LowerId::from_stat_result(&stat, view_ref);
-        let maybe_fuse_ino = self.inode_mapping.lower_to_fuse(&lower_id);
+                        let fuser_stat = stat_to_fuser_stat(&view.main_ino, &stat);
 
-        let fuse_ino = match maybe_fuse_ino {
-            Some(fuse_ino) => fuse_ino,
-            None => {
-                let maybe_ino = 
-                    self.inode_mapping.insert_from_parent_fuse_ino_and_filename(lower_id, parent, name.to_str().unwrap());
-
-                match maybe_ino {
-                    Ok(fuse_ino) => {
-                        view.consume_action(
-                            Action::InitialUse {
-                                file: fuse_ino,
-                                initial_parent: parent,
-                                initial_filename: name.to_str().unwrap().to_string(),
-                            }
-                        );
-
-                        fuse_ino
-                    },
-                    Err(_) => {
-                        println!("Failed to generate fuse inode for entry: {}", name.to_str().unwrap());
+                        reply.entry(&TTL, &fuser_stat, fuser::Generation(0));
                         return;
                     }
                 }
-            }
-        };
 
-        let fuser_stat = stat_to_fuser_stat(&fuse_ino, &stat);
-        reply.entry(&TTL, &fuser_stat, fuser::Generation(0));
+                reply.error(Errno::ENOENT);
+                return;
+            }
+            InsideView(parent_view) => {
+                // Fall through to the lower filesystem for other lookups
+                let res = self.inode_mapping.maybe_with_path_fd(parent, |parent_fd| {
+                    nix::sys::stat::fstatat(
+                        parent_fd,
+                        name,
+                        nix::fcntl::AtFlags::empty()
+                    )
+                });
+
+                let Some(stat_result) = res else {
+                    panic!("Parent inode {} not found in mapping.", parent.0);
+                };
+
+                // view of parent becomes view of child.
+                let view = parent_view;
+                let view_ref = view.get_view_ref();
+
+                let Ok(stat) = stat_result else {
+                    view.consume_action(
+                        Action::FailedLookup {
+                            parent,
+                            name: name.to_str().unwrap().to_string()
+                        }
+                    );
+
+                    println!("Failed to stat entry: {:?}", name);
+                    reply.error(Errno::ENOENT);
+                    return;
+                };
+
+                let lower_id = LowerId::from_stat_result(&stat, view_ref);
+                let maybe_fuse_ino = self.inode_mapping.lower_to_fuse(&lower_id);
+
+                let fuse_ino = match maybe_fuse_ino {
+                    Some(fuse_ino) => fuse_ino,
+                    None => {
+                        let maybe_ino =
+                            self.inode_mapping.insert_from_parent_fuse_ino_and_filename(lower_id, parent, name.to_str().unwrap());
+
+                        match maybe_ino {
+                            Ok(fuse_ino) => {
+                                view.consume_action(
+                                    Action::InitialUse {
+                                        file: fuse_ino,
+                                        initial_parent: parent,
+                                        initial_filename: name.to_str().unwrap().to_string(),
+                                    }
+                                );
+
+                                fuse_ino
+                            },
+                            Err(_) => {
+                                println!("Failed to generate fuse inode for entry: {}", name.to_str().unwrap());
+                                return;
+                            }
+                        }
+                    }
+                };
+
+                let fuser_stat = stat_to_fuser_stat(&fuse_ino, &stat);
+                reply.entry(&TTL, &fuser_stat, fuser::Generation(0));
+            }
+        }
     }
 
     fn getattr(&self, _req: &Request, ino: INodeNo, _fh: Option<FileHandle>, reply: ReplyAttr) {
