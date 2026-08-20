@@ -328,6 +328,10 @@ impl View {
 
         self.actions.push(Arc::new(action));
     }
+
+    fn get_view_ref(&self) -> ViewRef {
+        ViewRef::ViewName(self.name.clone())
+    }
 }
 
 enum Action {
@@ -446,8 +450,9 @@ impl HelloFS {
         content
     }
 
-    fn maybe_readdir_test(
+    fn readdir_view(
         &self,
+        view: Arc<View>,
         _req: &Request,
         ino: INodeNo,
         _fh: FileHandle,
@@ -516,7 +521,7 @@ impl HelloFS {
                 continue;
             };
 
-            let view_ref = self.inode_mapping.get_view_ref(&ino);
+            let view_ref = view.get_view_ref();
             let lower_id = LowerId::from_stat_result(&stat_result, view_ref.clone());
             let maybe_fuse_ino = self.inode_mapping.lower_to_fuse(&lower_id);
 
@@ -528,13 +533,6 @@ impl HelloFS {
 
                     match maybe_ino {
                         Ok(fuse_ino) => {  
-                            let view = match self.resolve_view_ref(&view_ref) {
-                                Ok(view) => view,
-                                Err(e) => {
-                                    panic!("Failed to resolve view ref: {}", e);
-                                }
-                            };
-
                             view.consume_action(
                                 Action::InitialUse {
                                     file: fuse_ino,
@@ -885,8 +883,8 @@ impl Filesystem for HelloFS {
         offset: u64,
         mut reply: ReplyDirectory,
     ) {
-        if u64::from(ino) != 1 {
-            return self.maybe_readdir_test(_req, ino, _fh, offset, reply);
+        if let InsideView(view) = self.inode_scope(ino){
+            return self.readdir_view(view, _req, ino, _fh, offset, reply);
         }
 
         let mut entries = vec![
