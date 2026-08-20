@@ -407,7 +407,8 @@ impl HelloFS {
     fn new_action(&self, view: &View, action: Action) {
         let is_first = match action {
             Action::Read { file: ino }
-            | Action::InitialUse { file: ino, .. } => {
+            | Action::InitialUse { file: ino, .. }
+            | Action::DirListing { dir: ino } => {
                 let mark_result = self.read_tracker.mark(
                     view.read_tracker_registration.clone(),
                     Arc::new(ino)
