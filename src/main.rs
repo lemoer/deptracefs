@@ -406,7 +406,8 @@ impl HelloFS {
 
     fn new_action(&self, view: &View, action: Action) {
         let is_first = match action {
-            Action::Read { file: ino } => {
+            Action::Read { file: ino }
+            | Action::InitialUse { file: ino, .. } => {
                 let mark_result = self.read_tracker.mark(
                     view.read_tracker_registration.clone(),
                     Arc::new(ino)
@@ -417,14 +418,6 @@ impl HelloFS {
             Action::Write { file: ino } => {
                 let mark_result = self.write_tracker.mark(
                     view.write_tracker_registration.clone(),
-                    Arc::new(ino)
-                );
-
-                matches!(mark_result, MarkResult::FirstMark)
-            }
-            Action::InitialUse { file: ino, .. } => {
-                let mark_result = self.read_tracker.mark(
-                    view.read_tracker_registration.clone(),
                     Arc::new(ino)
                 );
 
