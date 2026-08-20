@@ -318,6 +318,7 @@ struct View {
 
     actions: boxcar::Vec<Arc<Action>>,
     write_tracker_registration: Arc<ResourceUserRegistration<INodeNo>>,
+    read_tracker_registration: Arc<ResourceUserRegistration<INodeNo>>,
 }
 
 impl View {
@@ -373,6 +374,7 @@ struct HelloFS {
     open_files: OpenFiles,
 
     write_tracker: ResourceTracker<INodeNo>,
+    read_tracker: ResourceTracker<INodeNo>,
 }
 
 impl HelloFS {
@@ -756,6 +758,25 @@ impl Filesystem for HelloFS {
                 return;
             };
 
+            let view_ref = self.inode_mapping.get_view_ref(&ino);
+            let view = match self.resolve_view_ref(&view_ref) {
+                Ok(view) => view,
+                Err(e) => {
+                    panic!("Failed to resolve view ref: {}", e);
+                }
+            };
+
+            let mark_result = self.read_tracker.mark(
+                view.read_tracker_registration.clone(),
+                Arc::new(ino)
+            );
+
+            if matches!(mark_result, MarkResult::FirstMark) {
+                view.consume_action(
+                    Action::Read { file: ino }
+                );
+            }
+
             // read the data into a buffer and return it
             let mut buf = vec![0u8; size as usize];
             let res = nix::sys::uio::pread(
@@ -876,7 +897,8 @@ fn main() {
         next_fuse_ino: MAX_STATIC_FUSE_ENTRIES,
     }));
 
-    let resource_tracker: ResourceTracker<INodeNo> = ResourceTracker::new();
+    let write_tracker: ResourceTracker<INodeNo> = ResourceTracker::new();
+    let read_tracker: ResourceTracker<INodeNo> = ResourceTracker::new();
 
     let names = vec!["test", "test2"];
     let views = names.into_iter().map(|name| {
@@ -901,7 +923,8 @@ fn main() {
             main_ino: main_ino,
             name: name.to_string(),
             actions: boxcar::Vec::new(),
-            write_tracker_registration: resource_tracker.register(),
+            write_tracker_registration: write_tracker.register(),
+            read_tracker_registration: read_tracker.register(),
         };
         (name.to_string(), Arc::new(test_view))
     }).collect::<HashMap<_, _>>();
@@ -920,7 +943,8 @@ fn main() {
             current_fh: AtomicU64::new(0),
         },
 
-        write_tracker: resource_tracker,
+        write_tracker: write_tracker,
+        read_tracker: read_tracker,
     };
 
     fuser::mount(fs, &args.common_args.mount_point, &cfg).unwrap();
