@@ -846,6 +846,12 @@ impl Filesystem for HelloFS {
         _lock_owner: Option<LockOwner>,
         reply: fuser::ReplyWrite,
     ) {
+        let InsideView(view) = self.inode_scope(_ino) else {
+            // Static files are read-only, so we don't allow writes to them
+            reply.error(Errno::EPERM);
+            return;
+        };
+
         let maybe_fd = self.open_files.get(fh);
 
         let Some(fd) = maybe_fd else {
@@ -861,14 +867,6 @@ impl Filesystem for HelloFS {
         match res {
             Ok(n) => {
                 reply.written(n as u32);
-
-                let view_ref = self.inode_mapping.get_view_ref(&_ino);
-                let view = match self.resolve_view_ref(&view_ref) {
-                    Ok(view) => view,
-                    Err(e) => {
-                        panic!("Failed to resolve view ref: {}", e);
-                    }
-                };
 
                 self.new_action(&view, Action::Write { file: _ino });
             }
