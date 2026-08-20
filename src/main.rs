@@ -642,7 +642,8 @@ impl Filesystem for HelloFS {
                 let view_ref = view.get_view_ref();
 
                 let Ok(stat) = stat_result else {
-                    view.consume_action(
+                    self.new_action(
+                        view.as_ref(),
                         Action::FailedLookup {
                             parent,
                             name: name.to_str().unwrap().to_string()
@@ -665,7 +666,8 @@ impl Filesystem for HelloFS {
 
                         match maybe_ino {
                             Ok(fuse_ino) => {
-                                view.consume_action(
+                                self.new_action(
+                                    view.as_ref(),
                                     Action::InitialUse {
                                         file: fuse_ino,
                                         initial_parent: parent,
