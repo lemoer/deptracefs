@@ -717,6 +717,12 @@ impl Filesystem for HelloFS {
         flags: OpenFlags,
         reply: fuser::ReplyOpen,
     ) {
+        let InsideView(view) = self.inode_scope(ino) else {
+            println!("open: Inode {} is not inside a view.", ino.0);
+            reply.opened(FileHandle(0), FopenFlags::FOPEN_DIRECT_IO);
+            return;
+        };
+
         let open_flags = OFlag::from_bits_truncate(flags.0);
         let res = self.inode_mapping.maybe_open_owned_fd(ino, open_flags, Mode::empty());
 
