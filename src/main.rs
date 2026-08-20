@@ -418,6 +418,14 @@ impl HelloFS {
 
                 matches!(mark_result, MarkResult::FirstMark)
             }
+            Action::InitialUse { file: ino, .. } => {
+                let mark_result = self.read_tracker.mark(
+                    view.read_tracker_registration.clone(),
+                    Arc::new(ino)
+                );
+
+                matches!(mark_result, MarkResult::FirstMark)
+            }
             _ => false
         };
 
@@ -533,7 +541,8 @@ impl HelloFS {
 
                     match maybe_ino {
                         Ok(fuse_ino) => {  
-                            view.consume_action(
+                            self.new_action(
+                                view.as_ref(),
                                 Action::InitialUse {
                                     file: fuse_ino,
                                     initial_parent: ino,
