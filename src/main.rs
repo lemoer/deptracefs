@@ -378,6 +378,32 @@ struct HelloFS {
 }
 
 impl HelloFS {
+    fn new_action(&self, view: &View, action: Action) {
+        let is_first = match action {
+            Action::Read { file: ino } => {
+                let mark_result = self.read_tracker.mark(
+                    view.read_tracker_registration.clone(),
+                    Arc::new(ino)
+                );
+
+                matches!(mark_result, MarkResult::FirstMark)
+            }
+            Action::Write { file: ino } => {
+                let mark_result = self.write_tracker.mark(
+                    view.write_tracker_registration.clone(),
+                    Arc::new(ino)
+                );
+
+                matches!(mark_result, MarkResult::FirstMark)
+            }
+            _ => false
+        };
+
+        if is_first {
+            view.consume_action(action);
+        }
+    }
+
     fn resolve_view_ref(&self, view_ref: &ViewRef) -> Result<Arc<View>, String> {
         let ViewName(view_name) = view_ref else {
             return Err("ViewRef has no view name.".to_owned());
@@ -766,16 +792,7 @@ impl Filesystem for HelloFS {
                 }
             };
 
-            let mark_result = self.read_tracker.mark(
-                view.read_tracker_registration.clone(),
-                Arc::new(ino)
-            );
-
-            if matches!(mark_result, MarkResult::FirstMark) {
-                view.consume_action(
-                    Action::Read { file: ino }
-                );
-            }
+            self.new_action(&view, Action::Read { file: ino });
 
             // read the data into a buffer and return it
             let mut buf = vec![0u8; size as usize];
@@ -830,16 +847,7 @@ impl Filesystem for HelloFS {
                     }
                 };
 
-                let mark_result = self.write_tracker.mark(
-                    view.write_tracker_registration.clone(),
-                    Arc::new(_ino)
-                );
-
-                if matches!(mark_result, MarkResult::FirstMark) {
-                    view.consume_action(
-                        Action::Write { file: _ino }
-                    );
-                }
+                self.new_action(&view, Action::Write { file: _ino });
             }
             Err(e) => {
                 println!("write: Failed to pwrite: {}", e);
