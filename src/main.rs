@@ -340,6 +340,7 @@ enum Action {
                  initial_filename: String},
     Read { file: INodeNo },
     Write { file: INodeNo },
+    DirListing { dir: INodeNo },
     Rename { file: INodeNo, new_name: String },
     Move { file: INodeNo, new_parent: INodeNo },
 }
@@ -364,6 +365,9 @@ impl fmt::Display for Action {
             }
             Action::Move { file, new_parent } => {
                 write!(f, "Move {{ file: {}, new_parent: {} }}", file.0, new_parent.0)
+            }
+            Action::DirListing { dir } => {
+                write!(f, "DirListing {{ dir: {} }}", dir.0)
             }
         }
     }
@@ -486,6 +490,8 @@ impl HelloFS {
         let maybe_fd = self.inode_mapping.maybe_open_owned_fd(
             ino, OFlag::O_DIRECTORY, Mode::empty()
         );
+
+        self.new_action(view.as_ref(), Action::DirListing { dir: ino });
 
         let dir_fd1 = match maybe_fd {
             Some(Ok(fd)) => fd,
