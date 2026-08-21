@@ -33,7 +33,6 @@ pub struct ResourceUserRegistration<R: Resource> {
 
 struct Use<R: Resource> {
     resource_info: Arc<ResourceInformation<R>>,
-    user: Arc<ResourceUserRegistration<R>>,
     last_used: Generation,
 }
 
@@ -68,13 +67,13 @@ impl <R: Resource> ResourceInformation<R> {
 
         if let Some(last_modifier)
             = last_modification_by {
-                if Arc::ptr_eq(&last_modifier, &user) {
+            if Arc::ptr_eq(&last_modifier, &user) {
                 return self.generation.load(Relaxed);
             }
         }
 
         *lock.write().unwrap() = Some(user);
-                self.generation.fetch_add(1, Relaxed) + 1
+        self.generation.fetch_add(1, Relaxed) + 1
     }
 
     fn get_generation(&self) -> u64 {
@@ -193,7 +192,6 @@ impl<R: Resource> UseStore<R> {
 
                 let new_use = Arc::new(Use {
                     resource_info: resource_info.clone(),
-                    user: user,
                     last_used: Generation::new(generation),
                 });
                 self.modifications_by_resource_and_user.insert(
@@ -252,7 +250,6 @@ impl<R: Resource> UseStore<R> {
 
                 let new_use = Arc::new(Use {
                     resource_info: resource_info.clone(),
-                    user: user.clone(),
                     last_used: Generation::new(generation),
                 });
                 self.accesses_by_resource_and_user.insert(
@@ -574,9 +571,7 @@ impl<R: Resource> ResourceTracker<R> {
 
 #[cfg(test)]
 mod test_resource_tracker {
-    use std::assert_matches;
-
-use super::*;
+    use super::*;
 
     #[derive(Eq, Hash, PartialEq)]
     struct DummyResource {
