@@ -39,7 +39,6 @@ use nix::dir::Dir;
 use nix::fcntl::OFlag;
 use nix::sys::stat::Mode;
 
-use crate::FileLocation::Root;
 use crate::INodeScope::InsideView;
 use crate::ViewRef::NoView;
 use crate::ViewRef::ViewName;
@@ -187,16 +186,10 @@ fn stat_to_fuser_stat(fuse_ino: &INodeNo, stat: &stat::FileStat) -> FileAttr {
 const LOWER_PATH: &str = "/tmp/lower";
 const MAX_STATIC_FUSE_ENTRIES: u64 = 1000;
 
-enum FileLocation {
-    Root,
-    Child { parent: INodeNo, name: String },
-}
-
 struct InodeMappingData {
     lower_to_fuse: HashMap<LowerRef, INodeNo>,
     fuse_to_lower: HashMap<INodeNo, LowerRef>,
     fuse_to_lower_fd: HashMap<INodeNo, OwnedFd>,
-    initial_location: HashMap<INodeNo, FileLocation>,
     next_fuse_ino: u64,
 }
 
@@ -243,19 +236,13 @@ impl InodeMapping {
             return Err(fd.unwrap_err());
         };
 
-        let initial_location = FileLocation::Child {
-            parent: parent_fuse_ino,
-            name: filename.to_string(),
-        };
-
-        Ok(self.insert_path_fd(lower_id, fd, initial_location))
+        Ok(self.insert_path_fd(lower_id, fd))
     }
 
     fn insert_path_fd(
         &self,
         lower_id: LowerRef,
-        fd: OwnedFd,
-        initial_location: FileLocation
+        fd: OwnedFd
     ) -> INodeNo {
         let mut mapping = self.0.lock().unwrap();
 
@@ -264,10 +251,6 @@ impl InodeMapping {
         mapping.lower_to_fuse.insert(lower_id.clone(), new_fuse_ino);
         mapping.fuse_to_lower.insert(new_fuse_ino, lower_id.clone());
         mapping.fuse_to_lower_fd.insert(new_fuse_ino, fd);
-        mapping.initial_location.insert(
-            new_fuse_ino,
-            initial_location
-        );
         new_fuse_ino
     }
 
@@ -970,7 +953,6 @@ fn main() {
         lower_to_fuse: HashMap::new(),
         fuse_to_lower: HashMap::new(),
         fuse_to_lower_fd: HashMap::new(),
-        initial_location: HashMap::new(),
         next_fuse_ino: MAX_STATIC_FUSE_ENTRIES,
     }));
 
@@ -992,8 +974,7 @@ fn main() {
         // Inode mapping for the root directory of the lower filesystem
         let main_ino = inode_mapping.insert_path_fd(
             lower_id,
-            lower_fd,
-            Root
+            lower_fd
         );
         let test_view = View {
             main_ino: main_ino,
