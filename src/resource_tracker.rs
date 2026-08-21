@@ -126,7 +126,7 @@ impl<R: Resource> UseStore<R> {
                 continue;
             }
 
-            if modification.last_used.load(Relaxed) >= last_use {
+            if modification.last_used.load(Relaxed) > last_use {
                 return true;
             }
         }
@@ -513,13 +513,14 @@ impl<R: Resource> ResourceTracker<R> {
     ) -> MarkResult {
         {
             let use_store_fast = self.use_store.read().unwrap();
+            let was_modified = use_store_fast.was_modified_by_others_since_last_use(
+                    &user, resource.clone());
             let maybe_use = use_store_fast.try_modification_again(user.clone(), resource.clone());
 
             if maybe_use.is_some() {
-                return match use_store_fast.was_modified_by_others_since_last_use(
-                    &user, resource) {
-                        true => MarkResult::RepeatedMarkModificationByOthers,
-                        false => MarkResult::RepeatedMark
+                return match was_modified {
+                    true => MarkResult::RepeatedMarkModificationByOthers,
+                    false => MarkResult::RepeatedMark
                 }
             }
         };
@@ -544,17 +545,17 @@ impl<R: Resource> ResourceTracker<R> {
     ) -> MarkResult {
         {
             let use_store_fast = self.use_store.read().unwrap();
+            let was_modified = use_store_fast.was_modified_by_others_since_last_use(
+                    &user, resource.clone());
             let maybe_use = use_store_fast.try_access_again(user.clone(), resource.clone());
 
             if maybe_use.is_some() {
-                return match use_store_fast.was_modified_by_others_since_last_use(
-                    &user, resource) {
-                        true => MarkResult::RepeatedMarkModificationByOthers,
-                        false => MarkResult::RepeatedMark
+                return match was_modified {
+                    true => MarkResult::RepeatedMarkModificationByOthers,
+                    false => MarkResult::RepeatedMark
                 }
             }
         };
-
 
         let mut use_store_slow =
             self.use_store.write().unwrap();
@@ -640,6 +641,62 @@ use super::*;
         assert!(user2.modified_resources.get(2).is_none());
 
         let mark_result = tracker.mark_modification(user1.clone(), resource1.clone());
+        assert!(matches!(mark_result, MarkResult::RepeatedMarkModificationByOthers));
+    }
+
+    #[test]
+    fn test_results_with_modification() {
+        let tracker = ResourceTracker::<DummyResource>::new();
+
+        let resource1 = Arc::new(DummyResource { id: 1 });
+
+        let user1 = tracker.register();
+        let user2 = tracker.register();
+
+        let mark_result = tracker.mark_modification(user1.clone(), resource1.clone());
+        assert!(matches!(mark_result, MarkResult::FirstMark));
+
+        let mark_result = tracker.mark_modification(user1.clone(), resource1.clone());
+        assert!(matches!(mark_result, MarkResult::RepeatedMark));
+
+        let mark_result = tracker.mark_modification(user2.clone(), resource1.clone());
+        assert!(matches!(mark_result, MarkResult::FirstMark));
+
+        let mark_result = tracker.mark_modification(user1.clone(), resource1.clone());
+        assert!(matches!(mark_result, MarkResult::RepeatedMarkModificationByOthers));
+
+        let mark_result = tracker.mark_modification(user1.clone(), resource1.clone());
+        assert!(matches!(mark_result, MarkResult::RepeatedMark));
+    }
+
+    #[test]
+    fn test_results_with_access() {
+        let tracker = ResourceTracker::<DummyResource>::new();
+
+        let resource = Arc::new(DummyResource { id: 1 });
+
+        let user1 = tracker.register();
+        let user2 = tracker.register();
+
+        let mark_result = tracker.mark_access(user1.clone(), resource.clone());
+        assert!(matches!(mark_result, MarkResult::FirstMark));
+
+        let mark_result = tracker.mark_access(user1.clone(), resource.clone());
+        assert!(matches!(mark_result, MarkResult::RepeatedMark));
+
+        let mark_result = tracker.mark_access(user2.clone(), resource.clone());
+        assert!(matches!(mark_result, MarkResult::FirstMark));
+
+        let mark_result = tracker.mark_access(user1.clone(), resource.clone());
+        assert!(matches!(mark_result, MarkResult::RepeatedMark));
+
+        let mark_result = tracker.mark_modification(user1.clone(), resource.clone());
+        assert!(matches!(mark_result, MarkResult::FirstMark));
+
+        let mark_result = tracker.mark_access(user2.clone(), resource.clone());
+        assert!(matches!(mark_result, MarkResult::RepeatedMarkModificationByOthers));
+
+        let mark_result = tracker.mark_access(user2.clone(), resource.clone());
         assert!(matches!(mark_result, MarkResult::RepeatedMark));
     }
 }
