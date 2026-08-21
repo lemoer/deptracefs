@@ -44,7 +44,6 @@ impl<R: Resource> Use<R> {
 }
 
 struct ResourceInformation<R: Resource> {
-    modifiers: boxcar::Vec<Arc<Use<R>>>,
     last_modifier: RwLock<Option<Arc<ResourceUserRegistration<R>>>>,
     generation: Generation,
 }
@@ -53,7 +52,6 @@ impl <R: Resource> ResourceInformation<R> {
     fn new() -> Self {
         Self {
             last_modifier: RwLock::new(None),
-            modifiers: boxcar::Vec::new(),
             generation: Generation::new(0),
         }
     }
@@ -121,16 +119,7 @@ impl<R: Resource> UseStore<R> {
             return false;
         };
 
-        for (_, modification) in resource_info.modifiers.iter() {
-            if Arc::ptr_eq(user, &modification.clone().user) {
-                continue;
-            }
-
-            if modification.last_used.load(Relaxed) > last_use {
-                return true;
-            }
-        }
-        false
+        resource_info.generation.load(Relaxed) > last_use
     }
 
     fn maybe_last_use(
@@ -208,8 +197,6 @@ impl<R: Resource> UseStore<R> {
                     use_key,
                     new_use.clone(),
                 );
-
-                resource_info.modifiers.push(new_use.clone());
 
                 new_use
             }
