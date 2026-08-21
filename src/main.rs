@@ -45,6 +45,7 @@ use crate::ViewRef::NoView;
 use crate::ViewRef::ViewName;
 use crate::common::args::CommonArgs;
 use crate::resource_tracker::MarkResult;
+use crate::resource_tracker::Resource;
 use crate::resource_tracker::ResourceTracker;
 use crate::resource_tracker::ResourceUserRegistration;
 
@@ -125,6 +126,13 @@ enum ViewRef {
     ViewName(String)
 }
 
+#[derive(Eq, Hash, PartialEq, Clone, Debug)]
+struct LowerId {
+    dev: u64,
+    ino: u64
+}
+
+impl Resource for LowerId {}
 
 #[derive(Eq, Hash, PartialEq, Clone)]
 struct LowerRef {
@@ -140,6 +148,10 @@ impl LowerRef {
             ino: stat.st_ino,
             view_ref: view_ref,
         }
+    }
+
+    fn lower_id(&self) -> LowerId {
+        LowerId { dev: self.dev, ino: self.ino }
     }
 }
 
@@ -191,6 +203,13 @@ struct InodeMappingData {
 struct InodeMapping(Mutex<InodeMappingData>);
 
 impl InodeMapping {
+    fn get_lower_id(&self, fuse_ino: &INodeNo) -> Option<LowerId> {
+        let mapping = self.0.lock().unwrap();
+        let lookup_res = mapping.fuse_to_lower.get(fuse_ino);
+
+        lookup_res.map(|lower| lower.lower_id())
+    }
+
     fn get_view_ref(&self, fuse_ino: &INodeNo) -> ViewRef {
         let mapping = self.0.lock().unwrap();
         let lookup_res = mapping.fuse_to_lower.get(fuse_ino);
@@ -319,7 +338,7 @@ struct View {
     name: String,
 
     actions: boxcar::Vec<Arc<Action>>,
-    ino_tracker_registration: Arc<ResourceUserRegistration<INodeNo>>,
+    ino_tracker_registration: Arc<ResourceUserRegistration<LowerId>>,
 }
 
 impl View {
@@ -382,7 +401,7 @@ struct HelloFS {
 
     open_files: OpenFiles,
 
-    ino_tracker: ResourceTracker<INodeNo>,
+    ino_tracker: ResourceTracker<LowerId>,
 }
 
 enum INodeScope {
@@ -403,31 +422,52 @@ impl HelloFS {
         }
     }
 
+    fn resolve_lower_id_or_panic(&self, ino: INodeNo) -> LowerId {
+        let maybe_lower_id
+            = self.inode_mapping.get_lower_id(&ino);
+
+        match maybe_lower_id {
+            Some(lower_id) => lower_id,
+            None => {
+                panic!("Bug: lower id could not be resolved.")
+            }
+        }
+    }
+
     fn new_action(&self, view: &View, action: Action) {
-        let is_first = match action {
+        let mark_result = match action {
             Action::Read { file: ino }
             | Action::InitialUse { file: ino, .. }
             | Action::DirListing { dir: ino } => {
-                let mark_result = self.ino_tracker.mark_access(
-                    view.ino_tracker_registration.clone(),
-                    Arc::new(ino)
-                );
+                let lower_id = self.resolve_lower_id_or_panic(ino);
 
-                matches!(mark_result, MarkResult::FirstMark)
+                self.ino_tracker.mark_access(
+                    view.ino_tracker_registration.clone(),
+                    Arc::new(lower_id)
+                )
             }
             Action::Write { file: ino } => {
-                let mark_result = self.ino_tracker.mark_modification(
-                    view.ino_tracker_registration.clone(),
-                    Arc::new(ino)
-                );
+                let lower_id = self.resolve_lower_id_or_panic(ino);
 
-                matches!(mark_result, MarkResult::FirstMark)
+                self.ino_tracker.mark_modification(
+                    view.ino_tracker_registration.clone(),
+                    Arc::new(lower_id)
+                )
             }
-            _ => false
+            _ => {
+                return;
+            }
         };
 
-        if is_first {
-            view.consume_action(action);
+        match mark_result {
+            MarkResult::RepeatedMark => { /* skip */ }
+            MarkResult::FirstMark => {
+                view.consume_action(action);
+            }
+            MarkResult::RepeatedMarkModificationByOthers => {
+                print!("After Modification by Others: ");
+                view.consume_action(action);
+            }
         }
     }
 
@@ -934,7 +974,7 @@ fn main() {
         next_fuse_ino: MAX_STATIC_FUSE_ENTRIES,
     }));
 
-    let ino_tracker: ResourceTracker<INodeNo> = ResourceTracker::new();
+    let ino_tracker: ResourceTracker<LowerId> = ResourceTracker::new();
 
     let names = vec!["test", "test2"];
     let views = names.into_iter().map(|name| {
