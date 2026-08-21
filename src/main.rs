@@ -773,13 +773,7 @@ impl Filesystem for HelloFS {
 
         let file_handle = self.open_files.insert(owned_fd);
 
-        let view_ref = self.inode_mapping.get_view_ref(&ino);
-        let view_name = match &view_ref {
-            ViewName(name) => name.clone(),
-            NoView => "None".to_string(),
-        };
-
-        println!("open: Inode {} opened with file handle {} in view {:?}", ino.0, file_handle.0, view_name);
+        println!("open: Inode {} opened with file handle {} in view {:?}", ino.0, file_handle.0, view.name);
 
         reply.opened(file_handle, FopenFlags::FOPEN_DIRECT_IO);
     }
