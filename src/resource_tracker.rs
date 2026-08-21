@@ -66,22 +66,15 @@ impl <R: Resource> ResourceInformation<R> {
             last_modifier_readguard.clone()
         };
 
-        match last_modification_by {
-            Some(last_modifier) => {
+        if let Some(last_modifier)
+            = last_modification_by {
                 if Arc::ptr_eq(&last_modifier, &user) {
-                    self.generation.load(Relaxed)
-                } else {
-                    let mut last_modification_by_guard
-                        = lock.write().unwrap();
-                    *last_modification_by_guard = Some(user);
-                    self.generation.fetch_add(1, Relaxed) + 1
-                }
-            },
-            None => {
-                *self.last_modifier.write().unwrap() = Some(user);
-                self.generation.fetch_add(1, Relaxed) + 1
+                return self.generation.load(Relaxed);
             }
         }
+
+        *lock.write().unwrap() = Some(user);
+                self.generation.fetch_add(1, Relaxed) + 1
     }
 
     fn get_generation(&self) -> u64 {
