@@ -132,17 +132,27 @@ impl<R: Resource> UseStore<R> {
         let maybe_modification
             = self.modifications_by_resource_and_user.get(&key);
 
-        if let Some(modification) = maybe_modification {
-            return Some(modification.last_used.load(Relaxed));
-        }
+        let maybe_last_modification
+            = maybe_modification.map(|modification| {
+                modification.last_used.load(Relaxed)
+            });
 
         let maybe_access
             = self.accesses_by_resource_and_user.get(&key);
 
         if let Some(access) = maybe_access {
-            return Some(access.last_used.load(Relaxed));
+            let last_access = access.last_used.load(Relaxed);
+
+            match maybe_last_modification {
+                Some(last_modification) => {
+                    return Some(
+                        std::cmp::max(last_access, last_modification)
+                    );
+                },
+                None => return Some(last_access),
+            }
         }
-        None
+        maybe_last_modification
     }
 
     fn try_modification_again(
