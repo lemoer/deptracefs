@@ -134,6 +134,14 @@ struct LowerId {
 impl Resource for LowerId {}
 
 #[derive(Eq, Hash, PartialEq, Clone)]
+struct LowerLookup {
+    parent: LowerId,
+    name: String
+}
+
+impl Resource for LowerLookup {}
+
+#[derive(Eq, Hash, PartialEq, Clone)]
 struct LowerRef {
     dev: u64,
     ino: u64,
@@ -322,6 +330,7 @@ struct View {
 
     actions: boxcar::Vec<Arc<Action>>,
     ino_tracker_registration: Arc<ResourceUserRegistration<LowerId>>,
+    lookup_tracker_registration: Arc<ResourceUserRegistration<LowerLookup>>,
 }
 
 impl View {
@@ -385,6 +394,7 @@ struct HelloFS {
     open_files: OpenFiles,
 
     ino_tracker: ResourceTracker<LowerId>,
+    lookup_tracker: ResourceTracker<LowerLookup>,
 }
 
 enum INodeScope {
@@ -420,7 +430,6 @@ impl HelloFS {
     fn new_action(&self, view: &View, action: Action) {
         let mark_result = match action {
             Action::Read { file: ino }
-            | Action::InitialUse { file: ino, .. }
             | Action::DirListing { dir: ino } => {
                 let lower_id = self.resolve_lower_id_or_panic(ino);
 
@@ -435,6 +444,25 @@ impl HelloFS {
                 self.ino_tracker.mark_modification(
                     view.ino_tracker_registration.clone(),
                     Arc::new(lower_id)
+                )
+            }
+            Action::InitialUse {
+                initial_parent: parent_ino,
+                initial_filename: ref filename,
+                ..
+            } | Action::FailedLookup {
+                parent: parent_ino,
+                name: ref filename
+            } => {
+                let parent_lower_id = self.resolve_lower_id_or_panic(parent_ino);
+                let lower_lookup = LowerLookup {
+                    parent: parent_lower_id,
+                    name: filename.clone(),
+                };
+
+                self.lookup_tracker.mark_access(
+                    view.lookup_tracker_registration.clone(),
+                    Arc::new(lower_lookup)
                 )
             }
             _ => {
@@ -951,6 +979,7 @@ fn main() {
     }));
 
     let ino_tracker: ResourceTracker<LowerId> = ResourceTracker::new();
+    let lookup_tracker: ResourceTracker<LowerLookup> = ResourceTracker::new();
 
     let names = vec!["test", "test2"];
     let views = names.into_iter().map(|name| {
@@ -975,6 +1004,7 @@ fn main() {
             name: name.to_string(),
             actions: boxcar::Vec::new(),
             ino_tracker_registration: ino_tracker.register(),
+            lookup_tracker_registration: lookup_tracker.register(),
         };
         (name.to_string(), Arc::new(test_view))
     }).collect::<HashMap<_, _>>();
@@ -994,6 +1024,7 @@ fn main() {
         },
 
         ino_tracker: ino_tracker,
+        lookup_tracker: lookup_tracker,
     };
 
     fuser::mount(fs, &args.common_args.mount_point, &cfg).unwrap();
