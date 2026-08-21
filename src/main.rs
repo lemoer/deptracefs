@@ -694,7 +694,6 @@ impl Filesystem for HelloFS {
                         }
                     );
 
-                    println!("Failed to stat entry: {:?}", name);
                     reply.error(Errno::ENOENT);
                     return;
                 };
