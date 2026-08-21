@@ -318,8 +318,7 @@ struct View {
     name: String,
 
     actions: boxcar::Vec<Arc<Action>>,
-    write_tracker_registration: Arc<ResourceUserRegistration<INodeNo>>,
-    read_tracker_registration: Arc<ResourceUserRegistration<INodeNo>>,
+    ino_tracker_registration: Arc<ResourceUserRegistration<INodeNo>>,
 }
 
 impl View {
@@ -382,8 +381,7 @@ struct HelloFS {
 
     open_files: OpenFiles,
 
-    write_tracker: ResourceTracker<INodeNo>,
-    read_tracker: ResourceTracker<INodeNo>,
+    ino_tracker: ResourceTracker<INodeNo>,
 }
 
 enum INodeScope {
@@ -409,16 +407,16 @@ impl HelloFS {
             Action::Read { file: ino }
             | Action::InitialUse { file: ino, .. }
             | Action::DirListing { dir: ino } => {
-                let mark_result = self.read_tracker.mark(
-                    view.read_tracker_registration.clone(),
+                let mark_result = self.ino_tracker.mark_access(
+                    view.ino_tracker_registration.clone(),
                     Arc::new(ino)
                 );
 
                 matches!(mark_result, MarkResult::FirstMark)
             }
             Action::Write { file: ino } => {
-                let mark_result = self.write_tracker.mark(
-                    view.write_tracker_registration.clone(),
+                let mark_result = self.ino_tracker.mark_modification(
+                    view.ino_tracker_registration.clone(),
                     Arc::new(ino)
                 );
 
@@ -935,8 +933,7 @@ fn main() {
         next_fuse_ino: MAX_STATIC_FUSE_ENTRIES,
     }));
 
-    let write_tracker: ResourceTracker<INodeNo> = ResourceTracker::new();
-    let read_tracker: ResourceTracker<INodeNo> = ResourceTracker::new();
+    let ino_tracker: ResourceTracker<INodeNo> = ResourceTracker::new();
 
     let names = vec!["test", "test2"];
     let views = names.into_iter().map(|name| {
@@ -961,8 +958,7 @@ fn main() {
             main_ino: main_ino,
             name: name.to_string(),
             actions: boxcar::Vec::new(),
-            write_tracker_registration: write_tracker.register(),
-            read_tracker_registration: read_tracker.register(),
+            ino_tracker_registration: ino_tracker.register(),
         };
         (name.to_string(), Arc::new(test_view))
     }).collect::<HashMap<_, _>>();
@@ -981,8 +977,7 @@ fn main() {
             current_fh: AtomicU64::new(0),
         },
 
-        write_tracker: write_tracker,
-        read_tracker: read_tracker,
+        ino_tracker: ino_tracker,
     };
 
     fuser::mount(fs, &args.common_args.mount_point, &cfg).unwrap();

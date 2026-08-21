@@ -27,12 +27,12 @@ pub trait Resource: Eq + std::hash::Hash {}
 impl Resource for INodeNo {}
 
 pub struct ResourceUserRegistration<R: Resource> {
-    registered_at: Generation,
-    marked_resources: boxcar::Vec<Arc<R>>,
+    modified_resources: boxcar::Vec<Arc<R>>,
+    accessed_resources: boxcar::Vec<Arc<R>>,
 }
 
 struct Use<R: Resource> {
-    resource: Arc<R>,
+    resource_info: Arc<ResourceInformation<R>>,
     user: Arc<ResourceUserRegistration<R>>,
     last_used: Generation,
 }
@@ -43,54 +43,133 @@ impl<R: Resource> Use<R> {
     }
 }
 
-struct ResourceToUserList<R: Resource> {
-    users: boxcar::Vec<Arc<Use<R>>>,
+struct ResourceInformation<R: Resource> {
+    modifiers: boxcar::Vec<Arc<Use<R>>>,
+    last_modifier: RwLock<Option<Arc<ResourceUserRegistration<R>>>>,
+    generation: Generation,
+}
+
+impl <R: Resource> ResourceInformation<R> {
+    fn new() -> Self {
+        Self {
+            last_modifier: RwLock::new(None),
+            modifiers: boxcar::Vec::new(),
+            generation: Generation::new(0),
+        }
+    }
+
+    fn modification(&self, user: Arc<ResourceUserRegistration<R>>) -> u64 {
+        let lock
+            = &self.last_modifier;
+        
+        let last_modification_by = {
+            let last_modifier_readguard = lock.read().unwrap();
+
+            last_modifier_readguard.clone()
+        };
+
+        match last_modification_by {
+            Some(last_modifier) => {
+                if Arc::ptr_eq(&last_modifier, &user) {
+                    self.generation.load(Relaxed)
+                } else {
+                    let mut last_modification_by_guard
+                        = lock.write().unwrap();
+                    *last_modification_by_guard = Some(user);
+                    self.generation.fetch_add(1, Relaxed) + 1
+                }
+            },
+            None => {
+                *self.last_modifier.write().unwrap() = Some(user);
+                self.generation.fetch_add(1, Relaxed) + 1
+            }
+        }
+    }
+
+    fn get_generation(&self) -> u64 {
+        self.generation.load(Relaxed)
+    }
 }
 
 // A structure to hold two ways to access writes
 struct UseStore<R: Resource> {
-    by_resource: HashMap<Arc<R>, ResourceToUserList<R>>,
-    by_resource_and_user: HashMap<(Arc<R>, PtrKey<ResourceUserRegistration<R>>), Arc<Use<R>>>,
+    resource_informations: HashMap<Arc<R>, Arc<ResourceInformation<R>>>,
+    modifications_by_resource_and_user: HashMap<(Arc<R>, PtrKey<ResourceUserRegistration<R>>), Arc<Use<R>>>,
+    accesses_by_resource_and_user: HashMap<(Arc<R>, PtrKey<ResourceUserRegistration<R>>), Arc<Use<R>>>,
 }
 
 pub enum MarkResult {
     FirstMark,
     RepeatedMark,
+    RepeatedMarkModificationByOthers
 }
 
 impl<R: Resource> UseStore<R> {
-    fn was_used_by_others_since(
+    fn was_modified_by_others_since_last_use(
         &self,
         user: &Arc<ResourceUserRegistration<R>>,
-        resource: Arc<R>,
-        generation: u64
+        resource: Arc<R>
     ) -> bool {
-        if let Some(resource_to_user_list)
-            = self.by_resource.get(&resource) {
-            for (_, use_) in resource_to_user_list.users.iter() {
-                if Arc::ptr_eq(user, &use_.clone().user) {
-                    continue;
-                }
-                if use_.last_used.load(Relaxed) >= generation {
-                    return true;
-                }
+        let maybe_last_use = self.maybe_last_use(user, resource.clone());
+
+        let Some(last_use) = maybe_last_use else {
+            return false;
+        };
+
+        let Some(resource_info)
+            = self.resource_informations.get(&resource) else {
+            return false;
+        };
+
+        for (_, modification) in resource_info.modifiers.iter() {
+            if Arc::ptr_eq(user, &modification.clone().user) {
+                continue;
+            }
+
+            if modification.last_used.load(Relaxed) >= last_use {
+                return true;
             }
         }
         false
     }
 
-    fn try_reuse(
+    fn maybe_last_use(
+        &self,
+        user: &Arc<ResourceUserRegistration<R>>,
+        resource: Arc<R>
+    ) -> Option<u64> {
+        let key = (resource.clone(), PtrKey(user.clone()));
+
+        let maybe_modification
+            = self.modifications_by_resource_and_user.get(&key);
+
+        if let Some(modification) = maybe_modification {
+            return Some(modification.last_used.load(Relaxed));
+        }
+
+        let maybe_access
+            = self.accesses_by_resource_and_user.get(&key);
+
+        if let Some(access) = maybe_access {
+            return Some(access.last_used.load(Relaxed));
+        }
+        None
+    }
+
+    fn try_modification_again(
         &self,
         user: Arc<ResourceUserRegistration<R>>,
-        resource: Arc<R>,
-        generation: u64
+        resource: Arc<R>
     ) -> Option<Arc<Use<R>>> {
         let use_key =
             (resource, PtrKey(user.clone()));
-        let maybe_use = self.by_resource_and_user.get(&use_key);
+        let maybe_use
+            = self.modifications_by_resource_and_user.get(&use_key);
 
         match maybe_use {
             Some(use_) => {
+                let resource_info = use_.resource_info.clone();
+                let generation = resource_info.modification(user.clone());
                 use_.used_again(generation);
                 Some(use_.clone())
             },
@@ -98,35 +177,39 @@ impl<R: Resource> UseStore<R> {
         }
     }
 
-    fn new_use(
+    fn modification(
         &mut self,
         user: Arc<ResourceUserRegistration<R>>,
-        resource: Arc<R>,
-        generation: u64
+        resource: Arc<R>
     ) -> Arc<Use<R>> {
         let use_key =
             (resource.clone(), PtrKey(user.clone()));
-        let maybe_use = self.by_resource_and_user.get(&use_key);
+        let maybe_use = 
+            self.modifications_by_resource_and_user.get(&use_key);
 
         let use_ = match maybe_use {
             Some(use_) => {
+                let generation = use_.resource_info.modification(user);
                 use_.used_again(generation);
                 use_.clone()
             },
             None => {
+                let resource_info =
+                    self._ensure_resource_info_exists(resource);
+
+                let generation = resource_info.modification(user.clone());
+
                 let new_use = Arc::new(Use {
-                    resource: resource.clone(),
-                    user: user.clone(),
+                    resource_info: resource_info.clone(),
+                    user: user,
                     last_used: Generation::new(generation),
                 });
-                self.by_resource_and_user.insert(
+                self.modifications_by_resource_and_user.insert(
                     use_key,
                     new_use.clone(),
                 );
 
-                let resource_to_user_list =
-                    self._ensure_resource_exists(resource);
-                resource_to_user_list.users.push(new_use.clone());
+                resource_info.modifiers.push(new_use.clone());
 
                 new_use
             }
@@ -134,11 +217,70 @@ impl<R: Resource> UseStore<R> {
         use_
     }
 
-    fn _ensure_resource_exists(&mut self, resource: Arc<R>) -> &mut ResourceToUserList<R> {
-        self.by_resource.entry(resource)
-            .or_insert(ResourceToUserList {
-                users: boxcar::Vec::new(),
-            })
+    fn try_access_again(
+        &self,
+        user: Arc<ResourceUserRegistration<R>>,
+        resource: Arc<R>
+    ) -> Option<Arc<Use<R>>> {
+        let use_key =
+            (resource, PtrKey(user.clone()));
+        let maybe_use = self.accesses_by_resource_and_user.get(&use_key);
+
+        match maybe_use {
+            Some(use_) => {
+                let resource_info = use_.resource_info.clone();
+                let generation = resource_info.get_generation();
+                use_.used_again(generation);
+                Some(use_.clone())
+            },
+            None => None,
+        }
+    }
+
+    fn access(
+        &mut self,
+        user: Arc<ResourceUserRegistration<R>>,
+        resource: Arc<R>
+    ) -> Arc<Use<R>> {
+        let use_key =
+            (resource.clone(), PtrKey(user.clone()));
+        let maybe_use = 
+            self.accesses_by_resource_and_user.get(&use_key);
+
+        let use_ = match maybe_use {
+            Some(use_) => {
+                let resource_info = use_.resource_info.clone();
+                let generation = resource_info.get_generation();
+                use_.used_again(generation);
+                use_.clone()
+            },
+            None => {
+                let resource_info =
+                    self._ensure_resource_info_exists(resource);
+
+                let generation = resource_info.get_generation();
+
+                let new_use = Arc::new(Use {
+                    resource_info: resource_info.clone(),
+                    user: user.clone(),
+                    last_used: Generation::new(generation),
+                });
+                self.accesses_by_resource_and_user.insert(
+                    use_key,
+                    new_use.clone(),
+                );
+                new_use
+            }
+        };
+        use_
+
+    }
+
+    fn _ensure_resource_info_exists(&mut self, resource: Arc<R>) -> Arc<ResourceInformation<R>> {
+        self.resource_informations.entry(resource)
+            .or_insert_with(
+                || Arc::new(ResourceInformation::new()))
+            .clone()
     }
 }
 
@@ -156,68 +298,98 @@ mod use_store_tests {
     impl Resource for DummyResource {}
 
     #[test]
-    fn simple() {
+    fn only_modifications() {
         let resource = Arc::new(DummyResource { id: 1 });
-        let user = Arc::new(ResourceUserRegistration {
-            registered_at: Generation::new(1),
-            marked_resources: boxcar::Vec::new(),
-
+        let user = Arc::new(ResourceUserRegistration::<DummyResource> {
+            modified_resources: boxcar::Vec::new(),
+            accessed_resources: boxcar::Vec::new(),
         });
-        let user2 = Arc::new(ResourceUserRegistration {
-            registered_at: Generation::new(2),
-            marked_resources: boxcar::Vec::new(),
+        let user2 = Arc::new(ResourceUserRegistration::<DummyResource> {
+            modified_resources: boxcar::Vec::new(),
+            accessed_resources: boxcar::Vec::new(),
         });
 
         let mut use_store = UseStore::<DummyResource> {
-            by_resource: HashMap::new(),
-            by_resource_and_user: HashMap::new(),
+            resource_informations: HashMap::new(),
+            modifications_by_resource_and_user: HashMap::new(),
+            accesses_by_resource_and_user: HashMap::new(),
         };
 
-        use_store.new_use(user.clone(), resource.clone(), 1);
+        let use_ = use_store.modification(user.clone(), resource.clone());
+        assert!(use_.last_used.load(Relaxed) == 1, "The last used generation should be 1");
 
-        let used_by_others = |use_store: &UseStore<DummyResource>, user, g: u64| {
-            use_store.was_used_by_others_since(
-                user,
-                resource.clone(),
-                g
-            )
-        };
+        let use2 = use_store.modification(user.clone(), resource.clone());
+        assert!(use2.last_used.load(Relaxed) == 1, "The last used generation should still be 1");
 
-        assert!(!used_by_others(&use_store, &user, 1), "User 1 should not see any other users since generation 1");
-
-        use_store.new_use(user2.clone(), resource.clone(), 3);
-
-        assert!(used_by_others(&use_store, &user, 1), "User 1 should see other users since generation 1");
-        assert!(!used_by_others(&use_store, &user2, 2), "User 2 should not see any other users since generation 2");
-
-        use_store.new_use(user.clone(), resource.clone(), 4);
-
-        assert!(used_by_others(&use_store, &user2, 3), "User 2 should see other users since generation 3");
-
+        let use3 = use_store.modification(user2.clone(), resource.clone());
+        assert!(use3.last_used.load(Relaxed) == 2, "The last used generation should be 2");
     }
 
     #[test]
-    fn try_reuse() {
+    fn try_modification_again() {
         let resource = Arc::new(DummyResource { id: 1 });
-        let user = Arc::new(ResourceUserRegistration::<DummyResource> {
-            registered_at: Generation::new(1),
-            marked_resources: boxcar::Vec::new(),
+        let user1 = Arc::new(ResourceUserRegistration::<DummyResource> {
+            modified_resources: boxcar::Vec::new(),
+            accessed_resources: boxcar::Vec::new(),
         });
 
         let mut use_store = UseStore::<DummyResource> {
-            by_resource: HashMap::new(),
-            by_resource_and_user: HashMap::new(),
+            resource_informations: HashMap::new(),
+            modifications_by_resource_and_user: HashMap::new(),
+            accesses_by_resource_and_user: HashMap::new(),
         };
 
-        let no_use = use_store.try_reuse(user.clone(), resource.clone(), 1);
+        let no_use = use_store.try_modification_again(user1.clone(), resource.clone());
         assert!(no_use.is_none(), "There should be no use yet");
 
-        let new_use = use_store.new_use(user.clone(), resource.clone(), 1);
+        let new_use = use_store.modification(user1.clone(), resource.clone());
         assert_eq!(new_use.last_used.load(Relaxed), 1, "The last used generation should be 1");
 
-        let existing_use = use_store.try_reuse(user.clone(), resource.clone(), 2);
+        let existing_use = use_store.try_modification_again(user1.clone(), resource.clone());
         assert!(existing_use.is_some(), "There should be an existing use now");
-        assert_eq!(existing_use.unwrap().last_used.load(Relaxed), 2, "The last used generation should be updated to 2");
+        assert_eq!(existing_use.unwrap().last_used.load(Relaxed), 1, "The last used generation should still be 1");
+
+        let user2 = Arc::new(ResourceUserRegistration::<DummyResource> {
+            modified_resources: boxcar::Vec::new(),
+            accessed_resources: boxcar::Vec::new(),
+        });
+        let no_use2 = use_store.try_modification_again(user2.clone(), resource.clone());
+        assert!(no_use2.is_none(), "There should be no use for user2 yet");
+
+        let new_use2 = use_store.modification(user2.clone(), resource.clone());
+        assert_eq!(new_use2.last_used.load(Relaxed), 2, "The last used generation should be 2 for user2");
+
+        let existing_use2 = use_store.try_modification_again(user2.clone(), resource.clone());
+        assert!(existing_use2.is_some(), "There should be an existing use for user2 now");
+        assert_eq!(existing_use2.unwrap().last_used.load(Relaxed), 2, "The last used generation should still be 2 for user2");
+
+        let existing_use1_again = use_store.try_modification_again(user1.clone(), resource.clone());
+        assert!(existing_use1_again.is_some(), "There should be an existing use for user1 again");
+        assert_eq!(existing_use1_again.unwrap().last_used.load(Relaxed), 3, "The last used generation should now be 3 for user1 after user2's modification");
+    }
+
+    #[test]
+    fn test_accesses() {
+        let resource = Arc::new(DummyResource { id: 1 });
+        let user = Arc::new(ResourceUserRegistration::<DummyResource> {
+            modified_resources: boxcar::Vec::new(),
+            accessed_resources: boxcar::Vec::new(),
+        });
+
+        let mut use_store = UseStore::<DummyResource> {
+            resource_informations: HashMap::new(),
+            modifications_by_resource_and_user: HashMap::new(),
+            accesses_by_resource_and_user: HashMap::new(),
+        };
+
+        let use_ = use_store.access(user.clone(), resource.clone());
+        assert!(use_.last_used.load(Relaxed) == 0, "The last used generation should be 0 for access");
+
+        let modify = use_store.modification(user.clone(), resource.clone());
+        assert!(modify.last_used.load(Relaxed) == 1, "The last used generation should be 1 for modification");
+
+        let access_again = use_store.access(user.clone(), resource.clone());
+        assert!(access_again.last_used.load(Relaxed) == 1, "The last used generation should be 1 for access after modification");
     }
 
     #[test]
@@ -225,43 +397,86 @@ mod use_store_tests {
         let resource1 = Arc::new(DummyResource { id: 1 });
         let resource2 = Arc::new(DummyResource { id: 2 });
         let user1 = Arc::new(ResourceUserRegistration::<DummyResource> {
-            registered_at: Generation::new(1),
-            marked_resources: boxcar::Vec::new(),
+            modified_resources: boxcar::Vec::new(),
+            accessed_resources: boxcar::Vec::new(),
         });
         let user2 = Arc::new(ResourceUserRegistration::<DummyResource> {
-            registered_at: Generation::new(2),
-            marked_resources: boxcar::Vec::new(),
+            modified_resources: boxcar::Vec::new(),
+            accessed_resources: boxcar::Vec::new(),
         });
 
         let mut use_store = UseStore::<DummyResource> {
-            by_resource: HashMap::new(),
-            by_resource_and_user: HashMap::new(),
+            resource_informations: HashMap::new(),
+            modifications_by_resource_and_user: HashMap::new(),
+            accesses_by_resource_and_user: HashMap::new(),
         };
 
-        use_store.new_use(user1.clone(), resource1.clone(), 1);
-        use_store.new_use(user2.clone(), resource2.clone(), 2);
+        use_store.modification(user1.clone(), resource1.clone());
+        use_store.modification(user2.clone(), resource2.clone());
 
-        assert_eq!(use_store.by_resource.len(), 2, "There should be two resources tracked");
-        assert_eq!(use_store.by_resource_and_user.len(), 2, "There should be two uses tracked");
+        assert_eq!(use_store.resource_informations.len(), 2, "There should be two resources tracked");
+        assert_eq!(use_store.modifications_by_resource_and_user.len(), 2, "There should be two uses tracked");
 
-        let used_by_others =
-            |user: &Arc<ResourceUserRegistration<DummyResource>>, resource: &Arc<DummyResource>, g: u64| {
-                use_store.was_used_by_others_since(
+        let modified_by_others =
+            |use_store: &UseStore<DummyResource>, user: &Arc<ResourceUserRegistration<DummyResource>>, resource: &Arc<DummyResource>| {
+                use_store.was_modified_by_others_since_last_use(
                     user,
-                    resource.clone(),
-                    g
+                    resource.clone()
                 )
             };
 
-        assert!(!used_by_others(&user1, &resource1, 1),
+        assert!(!modified_by_others(&use_store, &user1, &resource1),
             "User 1 should not see any other users for resource 1 since generation 1");
-        assert!(used_by_others(&user2, &resource1, 1),
+        assert!(!modified_by_others(&use_store, &user2, &resource1),
             "User 2 should see other users for resource 1 since generation 1");
-        assert!(!used_by_others(&user2, &resource2, 2),
+        assert!(!modified_by_others(&use_store, &user2, &resource2),
             "User 2 should not see any other users for resource 2 since generation 2");
-        assert!(used_by_others(&user1, &resource2, 1),
-            "User 2 should see other users for resource 1 since generation 1");
+        assert!(!modified_by_others(&use_store, &user1, &resource2),
+            "User 1 should see other users for resource 2 since generation 1");
 
+        use_store.modification(user2.clone(), resource1.clone());
+
+        assert!(modified_by_others(&use_store, &user1, &resource1),
+            "User 1 should see other users for resource 1 since generation 1");
+        assert!(!modified_by_others(&use_store, &user2, &resource1),
+            "User 2 should see other users for resource 1 since generation 1");
+        assert!(!modified_by_others(&use_store, &user2, &resource2),
+            "User 2 should not see any other users for resource 2 since generation 2");
+        assert!(!modified_by_others(&use_store, &user1, &resource2),
+            "User 1 should see other users for resource 2 since generation 1");
+
+        use_store.modification(user2.clone(), resource1.clone());
+
+        assert!(modified_by_others(&use_store, &user1, &resource1),
+            "User 1 should see other users for resource 1 since generation 1");
+        assert!(!modified_by_others(&use_store, &user2, &resource1),
+            "User 2 should see other users for resource 1 since generation 1");
+        assert!(!modified_by_others(&use_store, &user2, &resource2),
+            "User 2 should not see any other users for resource 2 since generation 2");
+        assert!(!modified_by_others(&use_store, &user1, &resource2),
+            "User 1 should see other users for resource 2 since generation 1");
+
+        use_store.modification(user1.clone(), resource2.clone());
+
+        assert!(modified_by_others(&use_store, &user1, &resource1),
+            "User 1 should see other users for resource 1 since generation 1");
+        assert!(!modified_by_others(&use_store, &user2, &resource1),
+            "User 2 should see other users for resource 1 since generation 1");
+        assert!(modified_by_others(&use_store, &user2, &resource2),
+            "User 2 should see other users for resource 2 since generation 2");
+        assert!(!modified_by_others(&use_store, &user1, &resource2),
+            "User 1 should see other users for resource 2 since generation 1");
+    
+        use_store.modification(user2.clone(), resource2.clone());
+
+        assert!(modified_by_others(&use_store, &user1, &resource1),
+            "User 1 should see other users for resource 1 since generation 1");
+        assert!(!modified_by_others(&use_store, &user2, &resource1),
+            "User 2 should see other users for resource 1 since generation 1");
+        assert!(!modified_by_others(&use_store, &user2, &resource2),
+            "User 2 should see other users for resource 2 since generation 2");
+        assert!(modified_by_others(&use_store, &user1, &resource2),
+            "User 1 should see other users for resource 2 since generation 1");
     }
 
 }
@@ -269,68 +484,99 @@ mod use_store_tests {
 // U is a user of the resource R
 pub struct ResourceTracker<R: Resource> {
     use_store: RwLock<UseStore<R>>,
-    current_generation: Generation,
 }
 
 impl<R: Resource> ResourceTracker<R> {
     pub fn new() -> Self {
         Self {
             use_store: RwLock::new(UseStore {
-                by_resource: HashMap::new(),
-                by_resource_and_user: HashMap::new(),
+                resource_informations: HashMap::new(),
+                modifications_by_resource_and_user: HashMap::new(),
+                accesses_by_resource_and_user: HashMap::new(),
             }),
-            current_generation: Generation::new(0),
         }
     }
 
     pub fn register(&self) -> Arc<ResourceUserRegistration<R>> {
-        let generation = self.current_generation.fetch_add(1, atomic::Ordering::Relaxed) + 1;
-
         let user = Arc::new(ResourceUserRegistration {
-            registered_at: Generation::new(generation),
-            marked_resources: boxcar::Vec::new(),
+            modified_resources: boxcar::Vec::new(),
+            accessed_resources: boxcar::Vec::new(),
         });
 
         user
     }
 
-    pub fn mark(
+    pub fn mark_modification(
         &self,
         user: Arc<ResourceUserRegistration<R>>,
         resource: Arc<R>
     ) -> MarkResult {
-        let maybe_use = {
+        {
             let use_store_fast = self.use_store.read().unwrap();
-            use_store_fast.try_reuse(user.clone(), resource.clone(), self.current_generation.load(Relaxed))
+            let maybe_use = use_store_fast.try_modification_again(user.clone(), resource.clone());
+
+            if maybe_use.is_some() {
+                return match use_store_fast.was_modified_by_others_since_last_use(
+                    &user, resource) {
+                        true => MarkResult::RepeatedMarkModificationByOthers,
+                        false => MarkResult::RepeatedMark
+                }
+            }
         };
 
-        if maybe_use.is_some() {
-            return MarkResult::RepeatedMark;
-        }
 
         let mut use_store_slow =
             self.use_store.write().unwrap();
-        use_store_slow.new_use(
+        use_store_slow.modification(
             user.clone(),
-            resource.clone(),
-            self.current_generation.load(Relaxed)
+            resource.clone()
         );
 
-        user.marked_resources.push(resource.clone());
+        user.modified_resources.push(resource.clone());
 
         MarkResult::FirstMark
     }
 
-    pub fn was_marked_by_others_since_registration(
+    pub fn mark_access(
+        &self,
+        user: Arc<ResourceUserRegistration<R>>,
+        resource: Arc<R>
+    ) -> MarkResult {
+        {
+            let use_store_fast = self.use_store.read().unwrap();
+            let maybe_use = use_store_fast.try_access_again(user.clone(), resource.clone());
+
+            if maybe_use.is_some() {
+                return match use_store_fast.was_modified_by_others_since_last_use(
+                    &user, resource) {
+                        true => MarkResult::RepeatedMarkModificationByOthers,
+                        false => MarkResult::RepeatedMark
+                }
+            }
+        };
+
+
+        let mut use_store_slow =
+            self.use_store.write().unwrap();
+        use_store_slow.access(
+            user.clone(),
+            resource.clone()
+        );
+
+        user.accessed_resources.push(resource.clone());
+
+        MarkResult::FirstMark
+    }
+
+    pub fn was_modified_by_others_since_last_use(
         &self,
         user: Arc<ResourceUserRegistration<R>>,
         resource: Arc<R>
     ) -> bool {
         let use_store = self.use_store.read().unwrap();
-        use_store.was_used_by_others_since(
+        use_store.was_modified_by_others_since_last_use(
             &user,
-            resource.clone(),
-            user.registered_at.load(Relaxed)
+            resource.clone()
         )
     }
 }
@@ -357,43 +603,43 @@ use super::*;
 
         let user1 = tracker.register();
 
-        let mark_result = tracker.mark(user1.clone(), resource1.clone());
+        let mark_result = tracker.mark_modification(user1.clone(), resource1.clone());
         assert!(matches!(mark_result, MarkResult::FirstMark));
-        assert!(!tracker.was_marked_by_others_since_registration(user1.clone(), resource1.clone()));
-        assert!(Arc::ptr_eq(&user1.marked_resources[0], &resource1));
+        assert!(!tracker.was_modified_by_others_since_last_use(user1.clone(), resource1.clone()));
+        assert!(Arc::ptr_eq(&user1.modified_resources[0], &resource1));
 
         let user2 = tracker.register();
-        assert!(user2.marked_resources.get(0).is_none());
-        let mark_result = tracker.mark(user2.clone(), resource1.clone());
-        assert!(user2.marked_resources.get(0).is_some());
+        assert!(user2.modified_resources.get(0).is_none());
+        let mark_result = tracker.mark_modification(user2.clone(), resource1.clone());
+        assert!(user2.modified_resources.get(0).is_some());
         assert!(matches!(mark_result, MarkResult::FirstMark));
-        assert!(tracker.was_marked_by_others_since_registration(user1.clone(), resource1.clone()));
-        assert!(!tracker.was_marked_by_others_since_registration(user2.clone(), resource1.clone()));
+        assert!(tracker.was_modified_by_others_since_last_use(user1.clone(), resource1.clone()));
+        assert!(!tracker.was_modified_by_others_since_last_use(user2.clone(), resource1.clone()));
 
-        assert!(user1.marked_resources.get(1).is_none());
-        let mark_result = tracker.mark(user2.clone(), resource2.clone());
+        assert!(user1.modified_resources.get(1).is_none());
+        let mark_result = tracker.mark_modification(user2.clone(), resource2.clone());
         assert!(matches!(mark_result, MarkResult::FirstMark));
-        assert!(!tracker.was_marked_by_others_since_registration(user2.clone(), resource2.clone()));
+        assert!(!tracker.was_modified_by_others_since_last_use(user2.clone(), resource2.clone()));
 
-        assert!(Arc::ptr_eq(&user1.marked_resources[0], &resource1));
-        assert!(&user1.marked_resources.get(1).is_none());
-        assert!(Arc::ptr_eq(&user2.marked_resources[0], &resource1));
-        assert!(Arc::ptr_eq(&user2.marked_resources[1], &resource2));
-        assert!(user2.marked_resources.get(2).is_none());
+        assert!(Arc::ptr_eq(&user1.modified_resources[0], &resource1));
+        assert!(&user1.modified_resources.get(1).is_none());
+        assert!(Arc::ptr_eq(&user2.modified_resources[0], &resource1));
+        assert!(Arc::ptr_eq(&user2.modified_resources[1], &resource2));
+        assert!(user2.modified_resources.get(2).is_none());
 
-        let mark_result = tracker.mark(user1.clone(), resource2.clone());
+        let mark_result = tracker.mark_modification(user1.clone(), resource2.clone());
         assert!(matches!(mark_result, MarkResult::FirstMark));
-        assert!(tracker.was_marked_by_others_since_registration(user2.clone(), resource2.clone()));
-        assert!(tracker.was_marked_by_others_since_registration(user1.clone(), resource2.clone()));
+        assert!(tracker.was_modified_by_others_since_last_use(user2.clone(), resource2.clone()));
+        assert!(!tracker.was_modified_by_others_since_last_use(user1.clone(), resource2.clone()));
 
-        assert!(Arc::ptr_eq(&user1.marked_resources[0], &resource1));
-        assert!(Arc::ptr_eq(&user1.marked_resources[1], &resource2));
-        assert!(user1.marked_resources.get(2).is_none());
-        assert!(Arc::ptr_eq(&user2.marked_resources[0], &resource1));
-        assert!(Arc::ptr_eq(&user2.marked_resources[1], &resource2));
-        assert!(user2.marked_resources.get(2).is_none());
+        assert!(Arc::ptr_eq(&user1.modified_resources[0], &resource1));
+        assert!(Arc::ptr_eq(&user1.modified_resources[1], &resource2));
+        assert!(user1.modified_resources.get(2).is_none());
+        assert!(Arc::ptr_eq(&user2.modified_resources[0], &resource1));
+        assert!(Arc::ptr_eq(&user2.modified_resources[1], &resource2));
+        assert!(user2.modified_resources.get(2).is_none());
 
-        let mark_result = tracker.mark(user1.clone(), resource1.clone());
+        let mark_result = tracker.mark_modification(user1.clone(), resource1.clone());
         assert!(matches!(mark_result, MarkResult::RepeatedMark));
     }
 }
