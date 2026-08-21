@@ -125,16 +125,17 @@ enum ViewRef {
     ViewName(String)
 }
 
+
 #[derive(Eq, Hash, PartialEq, Clone)]
-struct LowerId {
+struct LowerRef {
     dev: u64,
     ino: u64,
     view_ref: ViewRef,
 }
 
-impl LowerId {
+impl LowerRef {
     fn from_stat_result(stat: &stat::FileStat, view_ref: ViewRef) -> Self {
-        LowerId {
+        LowerRef {
             dev: stat.st_dev,
             ino: stat.st_ino,
             view_ref: view_ref,
@@ -180,8 +181,8 @@ enum FileLocation {
 }
 
 struct InodeMappingData {
-    lower_to_fuse: HashMap<LowerId, INodeNo>,
-    fuse_to_lower: HashMap<INodeNo, LowerId>,
+    lower_to_fuse: HashMap<LowerRef, INodeNo>,
+    fuse_to_lower: HashMap<INodeNo, LowerRef>,
     fuse_to_lower_fd: HashMap<INodeNo, OwnedFd>,
     initial_location: HashMap<INodeNo, FileLocation>,
     next_fuse_ino: u64,
@@ -200,12 +201,12 @@ impl InodeMapping {
         }
     }
 
-    fn lower_to_fuse(&self, lower_id: &LowerId) -> Option<INodeNo> {
+    fn lower_to_fuse(&self, lower_id: &LowerRef) -> Option<INodeNo> {
         let mapping = self.0.lock().unwrap();
         return mapping.lower_to_fuse.get(lower_id).cloned();
     }
 
-    fn insert_from_parent_fuse_ino_and_filename(&self, lower_id: LowerId, parent_fuse_ino: INodeNo, filename: &str) -> Result<INodeNo, nix::errno::Errno> {
+    fn insert_from_parent_fuse_ino_and_filename(&self, lower_id: LowerRef, parent_fuse_ino: INodeNo, filename: &str) -> Result<INodeNo, nix::errno::Errno> {
         let maybe_fd = self.maybe_with_path_fd(parent_fuse_ino, |parent_fd| {
             nix::fcntl::openat(
                 parent_fd.as_fd(),
@@ -233,7 +234,7 @@ impl InodeMapping {
 
     fn insert_path_fd(
         &self,
-        lower_id: LowerId,
+        lower_id: LowerRef,
         fd: OwnedFd,
         initial_location: FileLocation
     ) -> INodeNo {
@@ -528,7 +529,7 @@ impl HelloFS {
             };
 
             let view_ref = view.get_view_ref();
-            let lower_id = LowerId::from_stat_result(&stat_result, view_ref.clone());
+            let lower_id = LowerRef::from_stat_result(&stat_result, view_ref.clone());
             let maybe_fuse_ino = self.inode_mapping.lower_to_fuse(&lower_id);
 
             let fuse_ino = match maybe_fuse_ino {
@@ -647,7 +648,7 @@ impl Filesystem for HelloFS {
                     return;
                 };
 
-                let lower_id = LowerId::from_stat_result(&stat, view_ref);
+                let lower_id = LowerRef::from_stat_result(&stat, view_ref);
                 let maybe_fuse_ino = self.inode_mapping.lower_to_fuse(&lower_id);
 
                 let fuse_ino = match maybe_fuse_ino {
@@ -946,7 +947,7 @@ fn main() {
         ).unwrap();
         let stat = nix::sys::stat::fstat(&lower_fd).unwrap();
         let view_ref = ViewName(name.to_string());
-        let lower_id = LowerId::from_stat_result(&stat, view_ref);
+        let lower_id = LowerRef::from_stat_result(&stat, view_ref);
 
         // Inode mapping for the root directory of the lower filesystem
         let main_ino = inode_mapping.insert_path_fd(
