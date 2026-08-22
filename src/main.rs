@@ -352,6 +352,8 @@ enum Action {
     Read { file: INodeNo },
     Write { file: INodeNo },
     DirListing { dir: INodeNo },
+    Create { file: INodeNo, parent: INodeNo, name: String },
+    CreateFailed { parent: INodeNo, name: String },
     Rename { file: INodeNo, new_name: String },
     Move { file: INodeNo, new_parent: INodeNo },
 }
@@ -373,6 +375,12 @@ impl fmt::Display for Action {
             }
             Action::Rename { file, new_name } => {
                 write!(f, "Rename {{ file: {}, new_name: {} }}", file.0, new_name)
+            }
+            Action::Create { file, parent, name } => {
+                write!(f, "Create {{ file: {}, parent: {}, name: {} }}", file.0, parent.0, name)
+            }
+            Action::CreateFailed { parent, name } => {
+                write!(f, "CreateFailed {{ parent: {}, name: {} }}", parent.0, name)
             }
             Action::Move { file, new_parent } => {
                 write!(f, "Move {{ file: {}, new_parent: {} }}", file.0, new_parent.0)
@@ -461,6 +469,18 @@ impl HelloFS {
                 };
 
                 self.lookup_tracker.mark_access(
+                    view.lookup_tracker_registration.clone(),
+                    Arc::new(lower_lookup)
+                )
+            }
+            Action::Create { parent, ref name, .. } => {
+                let parent_lower_id = self.resolve_lower_id_or_panic(parent);
+                let lower_lookup = LowerLookup {
+                    parent: parent_lower_id,
+                    name: name.clone(),
+                };
+
+                self.lookup_tracker.mark_modification(
                     view.lookup_tracker_registration.clone(),
                     Arc::new(lower_lookup)
                 )
@@ -732,6 +752,98 @@ impl Filesystem for HelloFS {
                 reply.entry(&TTL, &fuser_stat, fuser::Generation(0));
             }
         }
+    }
+
+    fn create(
+        &self,
+        _req: &Request,
+        parent: INodeNo,
+        name: &OsStr,
+        mode: u32,
+        umask: u32,
+        flags: i32,
+        reply: fuser::ReplyCreate,
+    ) {
+        let InsideView(view) = self.inode_scope(parent) else {
+            println!("create: Inode {} is not inside a view.", parent.0);
+            reply.error(Errno::EPERM);
+            return;
+        };
+
+        let oflag = OFlag::from_bits_truncate(flags);
+        let mode = Mode::from_bits_truncate(mode & !umask);
+        let maybe_openat_result = self.inode_mapping.maybe_with_path_fd(
+            parent, |parent_fd| {
+            nix::fcntl::openat(
+                parent_fd.as_fd(),
+                name,
+                oflag | OFlag::O_CREAT | OFlag::O_CLOEXEC,
+                mode
+            )
+        });
+
+        let Some(openat_result) = maybe_openat_result else {
+            println!("create: Parent inode {} not found in mapping.", parent.0);
+            reply.error(Errno::ENOENT);
+            return;
+        };
+
+        let fd = match openat_result {
+            Ok(fd) => fd,
+            Err(e) => {
+                self.new_action(&view, Action::CreateFailed {
+                    parent,
+                    name: name.to_str().unwrap().to_string()
+                });
+                reply.error(Errno::from_i32(e as i32));
+                return;
+            }
+        };
+
+        let stat = match nix::sys::stat::fstat(&fd) {
+            Ok(stat) => stat,
+            Err(e) => {
+                println!("create: Failed to fstat new file: {}", e);
+                reply.error(Errno::from_i32(e as i32));
+                return;
+            }
+        };
+
+        let view_ref = view.get_view_ref();
+        let lower_ref = LowerRef::from_stat_result(&stat, view_ref);
+
+        let maybe_fuse_ino
+            = self.inode_mapping.insert_from_parent_fuse_ino_and_filename(
+            lower_ref, parent, name.to_str().unwrap());
+
+        let fuse_ino = match maybe_fuse_ino {
+            Ok(fuse_ino) => fuse_ino,
+            Err(_) => {
+                println!("create: Failed to generate fuse inode for new file: {}", name.to_str().unwrap());
+                reply.error(Errno::ENOENT);
+                return;
+            }
+        };
+
+        let fh = self.open_files.insert(fd);
+
+        self.new_action(
+            &view,
+            Action::Create {
+                file: fuse_ino,
+                parent,
+                name: name.to_str().unwrap().to_string()
+            }
+        );
+
+        let fuser_stat = stat_to_fuser_stat(&fuse_ino, &stat);
+        reply.created(
+            &TTL,
+            &fuser_stat,
+            fuser::Generation(0),
+            fh,
+            FopenFlags::FOPEN_DIRECT_IO
+        );
     }
 
     fn getattr(&self, _req: &Request, ino: INodeNo, _fh: Option<FileHandle>, reply: ReplyAttr) {
