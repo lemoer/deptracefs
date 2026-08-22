@@ -34,6 +34,9 @@ use fuser::ReplyEntry;
 use fuser::Request;
 
 use fuser::WriteFlags;
+use nix::fcntl::AtFlags;
+use nix::libc;
+use nix::libc::mode_t;
 use nix::sys::stat;
 use nix::dir::Dir;
 use nix::fcntl::OFlag;
@@ -878,6 +881,88 @@ impl Filesystem for HelloFS {
                 reply.attr(&TTL, &fuser_stat);
             },
         }
+    }
+
+    fn setattr(
+        &self,
+        _req: &Request,
+        ino: INodeNo,
+        mode: Option<u32>,
+        uid: Option<u32>,
+        gid: Option<u32>,
+        size: Option<u64>,
+        _atime: Option<fuser::TimeOrNow>,
+        _mtime: Option<fuser::TimeOrNow>,
+        _ctime: Option<std::time::SystemTime>,
+        fh: Option<FileHandle>,
+        _crtime: Option<std::time::SystemTime>,
+        _chgtime: Option<std::time::SystemTime>,
+        _bkuptime: Option<std::time::SystemTime>,
+        flags: Option<fuser::BsdFileFlags>,
+        reply: ReplyAttr,
+    )
+    {
+        let InsideView(view) = self.inode_scope(ino) else {
+            println!("setattr: Inode {} is not inside a view.", ino.0);
+            reply.error(Errno::EPERM);
+            return;
+        };
+
+        let maybe_fd
+            = self.inode_mapping.maybe_open_owned_fd(
+                ino, nix::fcntl::OFlag::O_PATH, Mode::empty());
+
+        let fd = match maybe_fd {
+            Some(Ok(fd)) => fd,
+            Some(Err(e)) => {
+                println!("setattr: Failed to open inode {}: {}", ino.0, e);
+                reply.error(Errno::from_i32(e as i32));
+                return;
+            }
+            None => {
+                panic!("Bug: setattr: Inode {} not found in mapping.", ino.0);
+            }
+        };
+
+        // chmod
+        if let Some(mode) = mode {
+            // We use a libc call here because nix does not provide a fchmodat()
+            // wrapper that allows us to specify AT_EMPTY_PATH flag.
+            let atflags = AtFlags::AT_SYMLINK_NOFOLLOW | AtFlags::AT_EMPTY_PATH;
+            let result = unsafe {
+                let res = libc::fchmodat(
+                    fd.as_fd().as_raw_fd(),
+                    c"".as_ptr(),
+                    mode as mode_t,
+                    atflags.bits(),
+                );
+
+                if res == 0 {
+                    Ok(())
+                } else {
+                    Err(nix::errno::Errno::last())
+                }
+            };
+
+            if let Err(e) = result {
+                println!("setattr: Failed to chmod inode {}: {}", ino.0, e);
+                reply.error(Errno::from_i32(e as i32));
+                return;
+            }
+        }
+
+        let maybe_stat_result = nix::sys::stat::fstat(&fd);
+        let stat_result = match maybe_stat_result {
+            Ok(stat) => stat,
+            Err(e) => {
+                println!("setattr: Failed to fstat inode {}: {}", ino.0, e);
+                reply.error(Errno::from_i32(e as i32));
+                return;
+            }
+        };
+
+        let fuser_stat = stat_to_fuser_stat(&ino, &stat_result);
+        reply.attr(&TTL, &fuser_stat);
     }
 
     fn open(
