@@ -205,29 +205,66 @@ const MAX_STATIC_FUSE_ENTRIES: u64 = 1000;
 
 struct InodeMappingData {
     lower_to_fuse: HashMap<LowerRef, INodeNo>,
-    fuse_to_lower: HashMap<INodeNo, LowerRef>,
-    fuse_to_lower_fd: HashMap<INodeNo, OwnedFd>,
+    file_infos: HashMap<INodeNo, FileInfo>,
     next_fuse_ino: u64,
 }
 
 struct InodeMapping(Mutex<InodeMappingData>);
 
-impl InodeMapping {
-    fn get_lower_id(&self, fuse_ino: &INodeNo) -> Option<LowerId> {
-        let mapping = self.0.lock().unwrap();
-        let lookup_res = mapping.fuse_to_lower.get(fuse_ino);
+#[derive(Clone)]
+struct FileInfo {
+    lower_id: LowerId,
+    fd: Arc<Mutex<OwnedFd>>,
+    view_ref: ViewRef
+}
 
-        lookup_res.map(|lower| lower.lower_id())
+impl FileInfo {
+    fn open_owned_fd(
+        &self,
+        oflag: OFlag,
+        mode: Mode
+    ) -> nix::Result<OwnedFd>
+    {
+        let fd = self.fd.lock().unwrap();
+        let path = format!("/proc/self/fd/{}", fd.as_raw_fd());
+
+        let result = nix::fcntl::open(
+            path.as_str(),
+            oflag | OFlag::O_CLOEXEC,
+            mode,
+        );
+        result
     }
 
-    fn get_view_ref(&self, fuse_ino: &INodeNo) -> ViewRef {
-        let mapping = self.0.lock().unwrap();
-        let lookup_res = mapping.fuse_to_lower.get(fuse_ino);
+    // with_path_fd() allows to perform short operations on the path fd
+    // without cloning the fd. This is useful for operations like fstat,
+    // where we don't need to keep the fd open after the operation.
+    // It should be be used rarely, because it holds a lock on the mapping
+    // for the duration of the operation, which can block other threads from
+    // accessing the mapping. Furthermore, it is noted that the fd only has
+    // O_PATH, so it cannot be used for operations that require read/write
+    // access to the file, like reading or writing.
+    fn with_path_fd<F, R>(&self, f: F) -> R
+    where
+        F: FnOnce(&OwnedFd) -> R,
+    {
+        let fd = self.fd.lock().unwrap();
+        f(&fd)
+    }
 
-        match lookup_res {
-            None => NoView,
-            Some(lower_id) => lower_id.view_ref.clone() 
+    fn lower_ref(&self) -> LowerRef {
+        LowerRef {
+            dev: self.lower_id.dev,
+            ino: self.lower_id.ino,
+            view_ref: self.view_ref.clone(),
         }
+    }
+}
+
+impl InodeMapping {
+    fn get_file_info(&self, fuse_ino: &INodeNo) -> Option<FileInfo> {
+        let mapping = self.0.lock().unwrap();
+        mapping.file_infos.get(fuse_ino).cloned()
     }
 
     fn lower_to_fuse(&self, lower_id: &LowerRef) -> Option<INodeNo> {
@@ -235,8 +272,12 @@ impl InodeMapping {
         return mapping.lower_to_fuse.get(lower_id).cloned();
     }
 
-    fn insert_from_parent_fuse_ino_and_filename(&self, lower_id: LowerRef, parent_fuse_ino: INodeNo, filename: &str) -> Result<INodeNo, nix::errno::Errno> {
-        let maybe_fd = self.maybe_with_path_fd(parent_fuse_ino, |parent_fd| {
+    fn insert_from_parent_and_filename(
+        &self,
+        parent: FileInfo,
+        filename: &str
+    ) -> Result<INodeNo, nix::errno::Errno> {
+        let maybe_fd = parent.with_path_fd(|parent_fd| {
             nix::fcntl::openat(
                 parent_fd.as_fd(),
                 filename,
@@ -245,60 +286,29 @@ impl InodeMapping {
             )
         });
 
-        let Some(fd) = maybe_fd else {
-            return Err(nix::errno::Errno::ENOENT);
+        let Ok(fd) = maybe_fd else {
+            return Err(maybe_fd.unwrap_err());
         };
 
-        let Ok(fd) = fd else {
-            return Err(fd.unwrap_err());
-        };
-
-        Ok(self.insert_path_fd(lower_id, fd))
+        Ok(self.insert_path_fd(parent.lower_ref(), fd))
     }
 
     fn insert_path_fd(
         &self,
-        lower_id: LowerRef,
+        lower_ref: LowerRef,
         fd: OwnedFd
     ) -> INodeNo {
         let mut mapping = self.0.lock().unwrap();
 
         let new_fuse_ino = INodeNo(mapping.next_fuse_ino);
         mapping.next_fuse_ino += 1;
-        mapping.lower_to_fuse.insert(lower_id.clone(), new_fuse_ino);
-        mapping.fuse_to_lower.insert(new_fuse_ino, lower_id.clone());
-        mapping.fuse_to_lower_fd.insert(new_fuse_ino, fd);
+        mapping.lower_to_fuse.insert(lower_ref.clone(), new_fuse_ino);
+        mapping.file_infos.insert(new_fuse_ino, FileInfo {
+            lower_id: lower_ref.lower_id(),
+            fd: Arc::new(Mutex::new(fd)),
+            view_ref: lower_ref.view_ref.clone()
+        });
         new_fuse_ino
-    }
-
-    fn maybe_open_owned_fd(&self, fuse_ino: INodeNo, oflag: OFlag, mode: Mode) -> Option<nix::Result<OwnedFd>> {
-        let mapping = self.0.lock().unwrap();
-        let fd = mapping.fuse_to_lower_fd.get(&fuse_ino)?;
-        let path = format!("/proc/self/fd/{}", fd.as_raw_fd());
-
-        let result = nix::fcntl::open(
-            path.as_str(),
-            oflag | OFlag::O_CLOEXEC,
-            mode,
-        );
-        Some(result)
-    }
-
-    // maybe_with_path_fd() allows to perform short operations on the path fd
-    // without cloning the fd. This is useful for operations like fstat,
-    // where we don't need to keep the fd open after the operation.
-    // It should be be used rarely, because it holds a lock on the mapping
-    // for the duration of the operation, which can block other threads from
-    // accessing the mapping. Furthermore, it is noted that the fd only has
-    // O_PATH, so it cannot be used for operations that require read/write
-    // access to the file, like reading or writing.
-    fn maybe_with_path_fd<F, R>(&self, fuse_ino: INodeNo, f: F) -> Option<R>
-    where
-        F: FnOnce(&OwnedFd) -> R,
-    {
-        let mapping = self.0.lock().unwrap();
-        let lower_fd = mapping.fuse_to_lower_fd.get(&fuse_ino)?;
-        Some(f(lower_fd))
     }
 }
 
@@ -416,32 +426,32 @@ struct HelloFS {
 
 enum INodeScope {
     NoScope,
-    InsideView(Arc<View>),
+    InsideView(Arc<View>, FileInfo),
 }
 
 impl HelloFS {
     fn inode_scope(&self, ino: INodeNo) -> INodeScope {
-        let view_ref = self.inode_mapping.get_view_ref(&ino);
-        if matches!(view_ref, NoView) {
+        let Some(file_info) = self.inode_mapping.get_file_info(&ino)
+        else {
+            return INodeScope::NoScope;
+        };
+
+        if matches!(file_info.view_ref, NoView) {
             return INodeScope::NoScope;
         }
 
-        match self.resolve_view_ref(&view_ref) {
-            Ok(view) => INodeScope::InsideView(view),
+        match self.resolve_view_ref(&file_info.view_ref) {
+            Ok(view) => INodeScope::InsideView(view, file_info),
             Err(err) => panic!("Bug: {}", err),
         }
     }
 
     fn resolve_lower_id_or_panic(&self, ino: INodeNo) -> LowerId {
-        let maybe_lower_id
-            = self.inode_mapping.get_lower_id(&ino);
+        let file_info = self.inode_mapping.get_file_info(&ino).expect(
+            "Bug: lower id could not be resolved."
+        );
 
-        match maybe_lower_id {
-            Some(lower_id) => lower_id,
-            None => {
-                panic!("Bug: lower id could not be resolved.")
-            }
-        }
+        file_info.lower_id
     }
 
     fn new_action(&self, view: &View, action: Action) {
@@ -560,22 +570,24 @@ impl HelloFS {
             }
         }
 
-        let maybe_fd = self.inode_mapping.maybe_open_owned_fd(
-            ino, OFlag::O_DIRECTORY, Mode::empty()
+        let Some(file_info) = self.inode_mapping.get_file_info(&ino)
+        else {
+            println!("readdir: Inode {} not found in mapping.", ino.0);
+            reply.error(Errno::ENOENT);
+            return;
+        };
+
+        let maybe_fd = file_info.open_owned_fd(
+            OFlag::O_DIRECTORY, Mode::empty()
         );
 
         self.new_action(view.as_ref(), Action::DirListing { dir: ino });
 
         let dir_fd1 = match maybe_fd {
-            Some(Ok(fd)) => fd,
-            Some(Err(e)) => {
+            Ok(fd) => fd,
+            Err(e) => {
                 println!("readdir: Failed to open inode {}: {}", ino.0, e);
                 reply.error(Errno::from_i32(e as i32));
-                return;
-            }
-            None => {
-                println!("readdir: Inode {} not found in mapping.", ino.0);
-                reply.error(Errno::ENOENT);
                 return;
             }
         };
@@ -615,8 +627,9 @@ impl HelloFS {
             let fuse_ino = match maybe_fuse_ino {
                 Some(fuse_ino) => fuse_ino,
                 None => {
-                    let maybe_ino = 
-                        self.inode_mapping.insert_from_parent_fuse_ino_and_filename(lower_id, ino, &filename);
+                    let maybe_ino
+                        = self.inode_mapping.insert_from_parent_and_filename
+                            (file_info.clone(), &filename);
 
                     match maybe_ino {
                         Ok(fuse_ino) => {  
@@ -674,12 +687,15 @@ impl Filesystem for HelloFS {
                             continue;
                         }
 
-                        let res = self.inode_mapping.maybe_with_path_fd(view.main_ino, |fd| {
+                        let file_info = 
+                            self.inode_mapping.get_file_info(&view.main_ino).expect(
+                            "Main dir inode should always have file info."
+                        );
+
+                        let stat_result
+                            = file_info.with_path_fd(|fd| {
                             nix::sys::stat::fstat(fd)
                         });
-
-                        let stat_result = res.expect(
-                            "Bug: The main dir inode should always be known.");
 
                         let Ok(stat) = stat_result else {
                             reply.error(Errno::ENOENT);
@@ -696,19 +712,15 @@ impl Filesystem for HelloFS {
                 reply.error(Errno::ENOENT);
                 return;
             }
-            InsideView(parent_view) => {
-                // Fall through to the lower filesystem for other lookups
-                let res = self.inode_mapping.maybe_with_path_fd(parent, |parent_fd| {
+            InsideView(parent_view, parent_info) => {
+                let stat_result
+                    = parent_info.with_path_fd(|parent_fd| {
                     nix::sys::stat::fstatat(
                         parent_fd,
                         name,
                         nix::fcntl::AtFlags::empty()
                     )
                 });
-
-                let Some(stat_result) = res else {
-                    panic!("Parent inode {} not found in mapping.", parent.0);
-                };
 
                 // view of parent becomes view of child.
                 let view = parent_view;
@@ -734,7 +746,8 @@ impl Filesystem for HelloFS {
                     Some(fuse_ino) => fuse_ino,
                     None => {
                         let maybe_ino =
-                            self.inode_mapping.insert_from_parent_fuse_ino_and_filename(lower_id, parent, name.to_str().unwrap());
+                            self.inode_mapping.insert_from_parent_and_filename
+                                (parent_info, name.to_str().unwrap());
 
                         match maybe_ino {
                             Ok(fuse_ino) => {
@@ -773,7 +786,9 @@ impl Filesystem for HelloFS {
         flags: i32,
         reply: fuser::ReplyCreate,
     ) {
-        let InsideView(view) = self.inode_scope(parent) else {
+        let InsideView(view, parent_info) 
+            = self.inode_scope(parent)
+        else {
             println!("create: Inode {} is not inside a view.", parent.0);
             reply.error(Errno::EPERM);
             return;
@@ -781,8 +796,9 @@ impl Filesystem for HelloFS {
 
         let oflag = OFlag::from_bits_truncate(flags);
         let mode = Mode::from_bits_truncate(mode & !umask);
-        let maybe_openat_result = self.inode_mapping.maybe_with_path_fd(
-            parent, |parent_fd| {
+
+        let openat_result
+            = parent_info.with_path_fd(|parent_fd| {
             nix::fcntl::openat(
                 parent_fd.as_fd(),
                 name,
@@ -790,12 +806,6 @@ impl Filesystem for HelloFS {
                 mode
             )
         });
-
-        let Some(openat_result) = maybe_openat_result else {
-            println!("create: Parent inode {} not found in mapping.", parent.0);
-            reply.error(Errno::ENOENT);
-            return;
-        };
 
         let fd = match openat_result {
             Ok(fd) => fd,
@@ -818,13 +828,12 @@ impl Filesystem for HelloFS {
             }
         };
 
-        let view_ref = view.get_view_ref();
-        let lower_ref = LowerRef::from_stat_result(&stat, view_ref);
-
         let maybe_fuse_ino
-            = self.inode_mapping.insert_from_parent_fuse_ino_and_filename(
-            lower_ref, parent, name.to_str().unwrap());
-
+            = self.inode_mapping.insert_from_parent_and_filename(
+                parent_info, 
+                name.to_str().unwrap()
+            );
+        
         let fuse_ino = match maybe_fuse_ino {
             Ok(fuse_ino) => fuse_ino,
             Err(_) => {
@@ -867,17 +876,19 @@ impl Filesystem for HelloFS {
                 reply.attr(&Duration::ZERO, &attr);
             },
             _ => {
-                let res = self.inode_mapping.maybe_with_path_fd(ino, |fd| {
-                    nix::sys::stat::fstat(fd)
-                });
-
-                let Some(stat_result) = res else {
+                let Some(file_info) = self.inode_mapping.get_file_info(&ino) else {
                     println!("Inode {} not found in mapping.", ino.0);
                     reply.error(Errno::ENOENT);
                     return;
                 };
 
-                let Ok(stat) = stat_result else {
+
+                let res 
+                    = file_info.with_path_fd(|fd| {
+                    nix::sys::stat::fstat(fd)
+                });
+
+                let Ok(stat) = res else {
                     println!("Failed to stat inode: {}", ino.0);
                     reply.error(Errno::ENOENT);
                     return;
@@ -908,7 +919,7 @@ impl Filesystem for HelloFS {
         reply: ReplyAttr,
     )
     {
-        let InsideView(view) = self.inode_scope(ino) else {
+        let InsideView(view, file_info) = self.inode_scope(ino) else {
             println!("setattr: Inode {} is not inside a view.", ino.0);
             reply.error(Errno::EPERM);
             return;
@@ -917,18 +928,15 @@ impl Filesystem for HelloFS {
         // O_RDONLY works for files and directories and is sufficient 
         // for chmod, chown, and futimens.
         let maybe_fd
-            = self.inode_mapping.maybe_open_owned_fd(
-                ino, nix::fcntl::OFlag::O_RDONLY, Mode::empty());
+            = file_info.open_owned_fd(
+                nix::fcntl::OFlag::O_RDONLY, Mode::empty());
 
         let fd = match maybe_fd {
-            Some(Ok(fd)) => fd,
-            Some(Err(e)) => {
+            Ok(fd) => fd,
+            Err(e) => {
                 println!("setattr: Failed to open inode {}: {}", ino.0, e);
                 reply.error(Errno::from_i32(e as i32));
                 return;
-            }
-            None => {
-                panic!("Bug: setattr: Inode {} not found in mapping.", ino.0);
             }
         };
 
@@ -995,20 +1003,15 @@ impl Filesystem for HelloFS {
 
         // ftruncate
         if let Some(size) = size {
-            let maybe_writable_fd = 
-                self.inode_mapping.maybe_open_owned_fd(
-                    ino, nix::fcntl::OFlag::O_WRONLY, Mode::empty());
+            let maybe_writable_fd 
+                = file_info.open_owned_fd(
+                    nix::fcntl::OFlag::O_WRONLY, Mode::empty());
 
             let writable_fd =match maybe_writable_fd {
-                Some(Ok(fd)) => fd,
-                Some(Err(e)) => {
+                Ok(fd) => fd,
+                Err(e) => {
                     println!("setattr: Failed to open writable fd for inode {}: {}", ino.0, e);
                     reply.error(Errno::from_i32(e as i32));
-                    return;
-                }
-                None => {
-                    println!("setattr: Writable fd for inode {} not found in mapping.", ino.0);
-                    reply.error(Errno::ENOENT);
                     return;
                 }
             };
@@ -1051,25 +1054,24 @@ impl Filesystem for HelloFS {
         flags: OpenFlags,
         reply: fuser::ReplyOpen,
     ) {
-        let InsideView(view) = self.inode_scope(ino) else {
+        let InsideView(view, file_info)
+            = self.inode_scope(ino)
+        else {
             println!("open: Inode {} is not inside a view.", ino.0);
             reply.opened(FileHandle(0), FopenFlags::FOPEN_DIRECT_IO);
             return;
         };
 
+
         let open_flags = OFlag::from_bits_truncate(flags.0);
-        let res = self.inode_mapping.maybe_open_owned_fd(ino, open_flags, Mode::empty());
+        let res
+            = file_info.open_owned_fd(open_flags, Mode::empty());
 
         let owned_fd = match res {
-            Some(Ok(fd)) => fd,
-            Some(Err(e)) => {
+            Ok(fd) => fd,
+            Err(e) => {
                 println!("open: Failed to open inode {}: {}", ino.0, e);
                 reply.error(Errno::from_i32(e as i32));
-                return;
-            }
-            None => {
-                println!("open: Inode {} not found in mapping.", ino.0);
-                reply.error(Errno::ENOENT);
                 return;
             }
         };
@@ -1134,7 +1136,7 @@ impl Filesystem for HelloFS {
                     panic!("read: Inode {} is not handled in NoScope.", ino.0);
                 }
             },
-            INodeScope::InsideView(view) => {
+            INodeScope::InsideView(view, _) => {
                 let maybe_fd = self.open_files.get(fh);
 
                 let Some(fd) = maybe_fd else {
@@ -1174,7 +1176,7 @@ impl Filesystem for HelloFS {
         _lock_owner: Option<LockOwner>,
         reply: fuser::ReplyWrite,
     ) {
-        let InsideView(view) = self.inode_scope(_ino) else {
+        let InsideView(view, _) = self.inode_scope(_ino) else {
             // Static files are read-only, so we don't allow writes to them
             reply.error(Errno::EPERM);
             return;
@@ -1213,7 +1215,7 @@ impl Filesystem for HelloFS {
         offset: u64,
         mut reply: ReplyDirectory,
     ) {
-        if let InsideView(view) = self.inode_scope(ino){
+        if let InsideView(view, _) = self.inode_scope(ino){
             return self.readdir_view(view, _req, ino, _fh, offset, reply);
         }
 
@@ -1250,8 +1252,7 @@ fn main() {
 
     let inode_mapping = InodeMapping(Mutex::new(InodeMappingData {
         lower_to_fuse: HashMap::new(),
-        fuse_to_lower: HashMap::new(),
-        fuse_to_lower_fd: HashMap::new(),
+        file_infos: HashMap::new(),
         next_fuse_ino: MAX_STATIC_FUSE_ENTRIES,
     }));
 
