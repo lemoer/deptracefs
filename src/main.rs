@@ -1246,6 +1246,8 @@ fn main() {
     cfg.mount_options
         .extend([MountOption::RW, MountOption::FSName("hello".to_string())]);
 
+    cfg.acl = fuser::SessionACL::All;
+
     let inode_mapping = InodeMapping(Mutex::new(InodeMappingData {
         lower_to_fuse: HashMap::new(),
         fuse_to_lower: HashMap::new(),
