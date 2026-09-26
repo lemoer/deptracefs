@@ -256,7 +256,6 @@ impl InodeMapping {
     fn insert_from_parent_and_filename(
         &self,
         parent: FileInfo,
-        view_id: &ViewId,
         lower_id: &LowerInodeId,
         filename: &str
     ) -> Result<INodeNo, nix::errno::Errno> {
@@ -273,7 +272,7 @@ impl InodeMapping {
             return Err(maybe_fd.unwrap_err());
         };
 
-        Ok(self.insert_path_fd(view_id, lower_id, fd))
+        Ok(self.insert_path_fd(&parent.view_id, lower_id, fd))
     }
 
     fn insert_path_fd(
@@ -621,7 +620,7 @@ impl HelloFS {
                 None => {
                     let maybe_ino
                         = self.inode_mapping.insert_from_parent_and_filename
-                            (file_info.clone(), &view_id, &lower_id, &filename);
+                            (file_info.clone(), &lower_id, &filename);
 
                     match maybe_ino {
                         Ok(fuse_ino) => {  
@@ -739,7 +738,7 @@ impl Filesystem for HelloFS {
                     None => {
                         let maybe_ino =
                             self.inode_mapping.insert_from_parent_and_filename
-                                (parent_info, &view_id, &lower_id, name.to_str().unwrap());
+                                (parent_info, &lower_id, name.to_str().unwrap());
 
                         match maybe_ino {
                             Ok(fuse_ino) => {
@@ -824,8 +823,7 @@ impl Filesystem for HelloFS {
 
         let maybe_fuse_ino
             = self.inode_mapping.insert_from_parent_and_filename(
-                parent_info, 
-                &view.get_view_id(),
+                parent_info,
                 &lower_id,
                 name.to_str().unwrap()
             );
