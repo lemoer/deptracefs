@@ -3,6 +3,7 @@ mod common;
 use std::fmt;
 use std::os::fd::AsFd;
 use std::os::fd::AsRawFd;
+use std::os::fd::BorrowedFd;
 use std::os::fd::OwnedFd;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -234,6 +235,15 @@ impl InodeAccessHandle {
         f(&fd)
     }
 
+    fn fstat_child(&self, filename: &str) -> nix::Result<libc::stat> {
+        self.with_path_fd(|parent_fd| {
+            nix::sys::stat::fstatat(
+                parent_fd.as_fd(),
+                filename,
+                nix::fcntl::AtFlags::empty()
+            )
+        })
+    }
 }
 
 impl InodeMapping {
@@ -249,7 +259,7 @@ impl InodeMapping {
 
     fn insert_from_parent_and_filename(
         &self,
-        parent: InodeAccessHandle,
+        parent: &InodeAccessHandle,
         lower_id: &LowerInodeId,
         filename: &str
     ) -> Result<INodeNo, nix::errno::Errno> {
@@ -522,6 +532,52 @@ impl HelloFS {
         content
     }
 
+    fn resolve_child_inode(
+        &self,
+        parent_handle: &InodeAccessHandle,
+        parent_ino: INodeNo,
+        view: &View,
+        filename: &str
+    ) -> Result<(INodeNo, stat::FileStat), String> {
+        let maybe_stat_result
+            = parent_handle.fstat_child(filename);
+
+        let Ok(stat_result) = maybe_stat_result else {
+            return Err(format!("Failed to stat entry: {}", filename));
+        };
+
+        let view_id = view.get_view_id();
+        let lower_id = LowerInodeId::from_stat_result(&stat_result);
+        let maybe_fuse_ino = self.inode_mapping.lower_to_fuse(&view_id, &lower_id);
+
+        if let Some(fuse_ino) = maybe_fuse_ino {
+            return Ok((fuse_ino, stat_result));
+        }
+
+        // Fall through - Create new fuse inode for this entry
+        let maybe_ino
+            = self.inode_mapping.insert_from_parent_and_filename(
+                &parent_handle,
+                &lower_id,
+                &filename
+        );
+
+        let Ok(fuse_ino) = maybe_ino else {
+            return Err(format!("Failed to generate fuse inode for entry: {}", filename));
+        };
+
+        self.new_action(
+            view,
+            Action::InitialUse {
+                file: fuse_ino,
+                initial_parent: parent_ino,
+                initial_filename: filename.to_string()
+            }
+        );
+
+        Ok((fuse_ino, stat_result))
+    }
+
     fn readdir_view(
         &self,
         view: Arc<View>,
@@ -569,11 +625,6 @@ impl HelloFS {
             }
         };
 
-        // We need a second fd to stat entries, because the dir_fd1 is consumed
-        // by the Dir iterator, and we need to stat entries relative to the
-        // the directory fd.
-        let dir_fd2 = nix::unistd::dup(&dir_fd1)
-            .expect("Failed to dup dir fd");
         let mut dir = Dir::from_fd(dir_fd1).expect("Failed to create Dir from fd");
 
         // Skip the first two entries (".", "..") a few lines ahead
@@ -586,48 +637,14 @@ impl HelloFS {
                 continue;
             }
 
-            let maybe_stat_result = nix::sys::stat::fstatat(
-                dir_fd2.as_fd(),
-                filename.as_ref(),
-                nix::fcntl::AtFlags::empty()
-            );
+            let (fuse_ino, stat_result)
+                = self.resolve_child_inode(
+                    &access_handle,
+                    ino,
+                    &view,
+                    &filename
+            ).expect("Failed to resolve child inode.");
 
-            let Ok(stat_result) = maybe_stat_result else {
-                println!("Failed to stat entry: {}", filename);
-                continue;
-            };
-
-            let view_id = view.get_view_id();
-            let lower_id = LowerInodeId::from_stat_result(&stat_result);
-            let maybe_fuse_ino = self.inode_mapping.lower_to_fuse(&view_id, &lower_id);
-
-            let fuse_ino = match maybe_fuse_ino {
-                Some(fuse_ino) => fuse_ino,
-                None => {
-                    let maybe_ino
-                        = self.inode_mapping.insert_from_parent_and_filename
-                            (access_handle.clone(), &lower_id, &filename);
-
-                    match maybe_ino {
-                        Ok(fuse_ino) => {  
-                            self.new_action(
-                                view.as_ref(),
-                                Action::InitialUse {
-                                    file: fuse_ino,
-                                    initial_parent: ino,
-                                    initial_filename: filename.to_string()
-                                }
-                            );   
-                            fuse_ino
-                        },
-                        Err(_) => {
-                            println!("Failed to generate fuse inode for entry: {}", filename);
-                            continue;
-                        }
-                    }
-                }
-            };
-            
             let fuser_kind = stat_to_fuser_kind(&stat_result);
 
             if reply.add(fuse_ino, offset_of_next_entry as u64,
@@ -690,64 +707,22 @@ impl Filesystem for HelloFS {
                 return;
             }
             InsideView(parent_view, parent_handle) => {
-                let stat_result
-                    = parent_handle.with_path_fd(|parent_fd| {
-                    nix::sys::stat::fstatat(
-                        parent_fd,
-                        name,
-                        nix::fcntl::AtFlags::empty()
+                let filename_lossy = name.to_string_lossy();
+
+                let Ok((fuse_ino, stat_result)) 
+                    = self.resolve_child_inode(
+                        &parent_handle,
+                        parent,
+                        &parent_view,
+                        &filename_lossy
                     )
-                });
-
-                // view of parent becomes view of child.
-                let view = parent_view;
-                let view_id = view.get_view_id();
-
-                let Ok(stat) = stat_result else {
-                    self.new_action(
-                        view.as_ref(),
-                        Action::FailedLookup {
-                            parent,
-                            name: name.to_str().unwrap().to_string()
-                        }
-                    );
-
+                else {
                     reply.error(Errno::ENOENT);
                     return;
                 };
 
-                let lower_id = LowerInodeId::from_stat_result(&stat);
-                let maybe_fuse_ino = self.inode_mapping.lower_to_fuse(&view_id, &lower_id);
-
-                let fuse_ino = match maybe_fuse_ino {
-                    Some(fuse_ino) => fuse_ino,
-                    None => {
-                        let maybe_ino =
-                            self.inode_mapping.insert_from_parent_and_filename
-                                (parent_handle, &lower_id, name.to_str().unwrap());
-
-                        match maybe_ino {
-                            Ok(fuse_ino) => {
-                                self.new_action(
-                                    view.as_ref(),
-                                    Action::InitialUse {
-                                        file: fuse_ino,
-                                        initial_parent: parent,
-                                        initial_filename: name.to_str().unwrap().to_string(),
-                                    }
-                                );
-
-                                fuse_ino
-                            },
-                            Err(_) => {
-                                println!("Failed to generate fuse inode for entry: {}", name.to_str().unwrap());
-                                return;
-                            }
-                        }
-                    }
-                };
-
-                let fuser_stat = stat_to_fuser_stat(&fuse_ino, &stat);
+                let fuser_stat = stat_to_fuser_stat(
+                    &fuse_ino, &stat_result);
                 reply.entry(&TTL, &fuser_stat, fuser::Generation(0));
             }
         }
@@ -809,7 +784,7 @@ impl Filesystem for HelloFS {
 
         let maybe_fuse_ino
             = self.inode_mapping.insert_from_parent_and_filename(
-                parent_handle,
+                &parent_handle,
                 &lower_id,
                 name.to_str().unwrap()
             );
