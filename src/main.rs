@@ -257,7 +257,20 @@ impl InodeMapping {
         return mapping.lower_to_fuse.get(view_id).and_then(|m| m.get(lower_id).cloned());
     }
 
-    fn insert_from_parent_and_filename(
+    fn get_or_insert_child(
+        &self,
+        parent: &InodeAccessHandle,
+        lower_id: &LowerInodeId,
+        filename: &str
+    ) -> Result<INodeNo, nix::errno::Errno> {
+        if let Some(fuse_ino)
+            = self.lower_to_fuse(&parent.view_id, lower_id) {
+            return Ok(fuse_ino);
+        }
+        self.insert_child(parent, lower_id, filename)
+    }
+
+    fn insert_child(
         &self,
         parent: &InodeAccessHandle,
         lower_id: &LowerInodeId,
@@ -546,21 +559,14 @@ impl HelloFS {
             return Err(format!("Failed to stat entry: {}", filename));
         };
 
-        let view_id = view.get_view_id();
         let lower_id = LowerInodeId::from_stat_result(&stat_result);
-        let maybe_fuse_ino = self.inode_mapping.lower_to_fuse(&view_id, &lower_id);
 
-        if let Some(fuse_ino) = maybe_fuse_ino {
-            return Ok((fuse_ino, stat_result));
-        }
-
-        // Fall through - Create new fuse inode for this entry
         let maybe_ino
-            = self.inode_mapping.insert_from_parent_and_filename(
+            = self.inode_mapping.get_or_insert_child(
                 &parent_handle,
                 &lower_id,
                 &filename
-        );
+            );
 
         let Ok(fuse_ino) = maybe_ino else {
             return Err(format!("Failed to generate fuse inode for entry: {}", filename));
@@ -783,7 +789,7 @@ impl Filesystem for HelloFS {
         let lower_id = LowerInodeId::from_stat_result(&stat);
 
         let maybe_fuse_ino
-            = self.inode_mapping.insert_from_parent_and_filename(
+            = self.inode_mapping.insert_child(
                 &parent_handle,
                 &lower_id,
                 name.to_str().unwrap()
