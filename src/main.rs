@@ -364,8 +364,7 @@ impl View {
 
 enum Action {
     FailedLookup { parent: INodeNo, name: String },
-    InitialUse { file: INodeNo, initial_parent: INodeNo,
-                 initial_filename: String},
+    Lookup { file: INodeNo, parent: INodeNo, filename: String},
     Read { file: INodeNo },
     Write { file: INodeNo },
     DirListing { dir: INodeNo },
@@ -382,8 +381,8 @@ impl fmt::Display for Action {
             Action::FailedLookup { parent, name } => {
                 write!(f, "FailedLookup {{ parent: {}, name: {} }}", parent.0, name)
             }
-            Action::InitialUse { file, initial_parent, initial_filename } => {
-                write!(f, "InitialUse {{ file: {}, initial_parent: {}, initial_filename: {} }}", file.0, initial_parent.0, initial_filename)
+            Action::Lookup { file, parent, filename } => {
+                write!(f, "Lookup {{ file: {}, parent: {}, filename: {} }}", file.0, parent.0, filename)
             }
             Action::Read { file } => {
                 write!(f, "Read {{ file: {} }}", file.0)
@@ -472,9 +471,9 @@ impl HelloFS {
                     Arc::new(lower_id)
                 )
             }
-            Action::InitialUse {
-                initial_parent: parent_ino,
-                initial_filename: ref filename,
+            Action::Lookup {
+                parent: parent_ino,
+                ref filename,
                 ..
             } | Action::FailedLookup {
                 parent: parent_ino,
@@ -569,10 +568,10 @@ impl HelloFS {
 
         self.new_action(
             view,
-            Action::InitialUse {
+            Action::Lookup {
                 file: fuse_ino,
-                initial_parent: parent_ino,
-                initial_filename: filename.to_string()
+                parent: parent_ino,
+                filename: filename.to_string()
             }
         );
 
