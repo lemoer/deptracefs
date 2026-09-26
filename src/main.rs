@@ -374,6 +374,7 @@ enum Action {
     DirListing { dir: INodeNo },
     Create { file: INodeNo, parent: INodeNo, name: String },
     CreateFailed { parent: INodeNo, name: String },
+    SetAttributes { file: INodeNo },
     Rename { file: INodeNo, new_name: String },
     Move { file: INodeNo, new_parent: INodeNo },
 }
@@ -407,6 +408,9 @@ impl fmt::Display for Action {
             }
             Action::DirListing { dir } => {
                 write!(f, "DirListing {{ dir: {} }}", dir.0)
+            }
+            Action::SetAttributes { file } => {
+                write!(f, "SetAttributes {{ file: {} }}", file.0)
             }
         }
     }
@@ -466,7 +470,8 @@ impl HelloFS {
                     Arc::new(lower_id)
                 )
             }
-            Action::Write { file: ino } => {
+            Action::Write { file: ino } 
+            | Action::SetAttributes { file: ino } => {
                 let lower_id = self.resolve_lower_id_or_panic(ino);
 
                 self.ino_tracker.mark_modification(
@@ -969,6 +974,11 @@ impl Filesystem for HelloFS {
                 reply.error(Errno::from_i32(e as i32));
                 return;
             }
+
+            self.new_action(
+                &view,
+                Action::SetAttributes { file: ino }
+            );
         }
 
         // chown
@@ -988,6 +998,11 @@ impl Filesystem for HelloFS {
                 reply.error(Errno::from_i32(e as i32));
                 return;
             }
+
+            self.new_action(
+                &view,
+                Action::SetAttributes { file: ino }
+            );
         }
 
         // futimens
@@ -1003,6 +1018,11 @@ impl Filesystem for HelloFS {
                 reply.error(Errno::from_i32(e as i32));
                 return;
             }
+
+            self.new_action(
+                &view,
+                Action::SetAttributes { file: ino }
+            );
         }
 
         // ftruncate
@@ -1035,6 +1055,11 @@ impl Filesystem for HelloFS {
                 reply.error(Errno::from_i32(e as i32));
                 return;
             }
+
+            self.new_action(
+                &view,
+                Action::SetAttributes { file: ino }
+            );
         }
 
         let maybe_stat_result = nix::sys::stat::fstat(&fd);
