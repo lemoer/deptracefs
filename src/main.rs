@@ -48,8 +48,6 @@ use nix::unistd::fchownat;
 use nix::unistd::ftruncate;
 
 use crate::INodeScope::InsideView;
-use crate::ViewId::NoView;
-use crate::ViewId::ViewName;
 use crate::common::args::CommonArgs;
 use crate::resource_tracker::MarkResult;
 use crate::resource_tracker::Resource;
@@ -128,11 +126,7 @@ const STATS_PER_THREAD_ATTR: FileAttr = FileAttr {
     blksize: 512,
 };
 
-#[derive(Eq, Hash, PartialEq, Clone)]
-enum ViewId {
-    NoView,
-    ViewName(String)
-}
+type ViewId = String;
 
 #[derive(Eq, Hash, PartialEq, Clone, Debug)]
 struct LowerInodeId {
@@ -346,7 +340,7 @@ impl View {
     }
 
     fn get_view_id(&self) -> ViewId {
-        ViewId::ViewName(self.name.clone())
+        self.name.clone()
     }
 }
 
@@ -425,10 +419,6 @@ impl HelloFS {
         else {
             return INodeScope::NoScope;
         };
-
-        if matches!(access_handle.view_id, NoView) {
-            return INodeScope::NoScope;
-        }
 
         match self.resolve_view_id(&access_handle.view_id) {
             Ok(view) => INodeScope::InsideView(view, access_handle),
@@ -513,13 +503,9 @@ impl HelloFS {
     }
 
     fn resolve_view_id(&self, view_id: &ViewId) -> Result<Arc<View>, String> {
-        let ViewName(view_name) = view_id else {
-            return Err("ViewRef has no view name.".to_owned());
-        };
-
-        let maybe_view = self.views.get(view_name);
+        let maybe_view = self.views.get(view_id);
         let Some(view) = maybe_view else {
-            return Err(format!("Failed to resolve view {}.", view_name));
+            return Err(format!("Failed to resolve view {}.", view_id));
         };
 
         Ok(view.clone())
@@ -1283,7 +1269,7 @@ fn main() {
             Mode::empty()
         ).unwrap();
         let stat = nix::sys::stat::fstat(&lower_fd).unwrap();
-        let view_id = ViewName(name.to_string());
+        let view_id = name.to_string();
         let lower_id = LowerInodeId::from_stat_result(&stat);
 
         // Inode mapping for the root directory of the lower filesystem
