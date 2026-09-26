@@ -48,8 +48,8 @@ use nix::unistd::fchownat;
 use nix::unistd::ftruncate;
 
 use crate::INodeScope::InsideView;
-use crate::ViewRef::NoView;
-use crate::ViewRef::ViewName;
+use crate::ViewId::NoView;
+use crate::ViewId::ViewName;
 use crate::common::args::CommonArgs;
 use crate::resource_tracker::MarkResult;
 use crate::resource_tracker::Resource;
@@ -129,47 +129,35 @@ const STATS_PER_THREAD_ATTR: FileAttr = FileAttr {
 };
 
 #[derive(Eq, Hash, PartialEq, Clone)]
-enum ViewRef {
+enum ViewId {
     NoView,
     ViewName(String)
 }
 
 #[derive(Eq, Hash, PartialEq, Clone, Debug)]
-struct LowerId {
+struct LowerInodeId {
     dev: u64,
     ino: u64
 }
 
-impl Resource for LowerId {}
+impl LowerInodeId {
+    fn from_stat_result(stat: &stat::FileStat) -> Self {
+        LowerInodeId {
+            dev: stat.st_dev,
+            ino: stat.st_ino,
+        }
+    }
+}
+
+impl Resource for LowerInodeId {}
 
 #[derive(Eq, Hash, PartialEq, Clone)]
 struct LowerLookup {
-    parent: LowerId,
+    parent: LowerInodeId,
     name: String
 }
 
 impl Resource for LowerLookup {}
-
-#[derive(Eq, Hash, PartialEq, Clone)]
-struct LowerRef {
-    dev: u64,
-    ino: u64,
-    view_ref: ViewRef,
-}
-
-impl LowerRef {
-    fn from_stat_result(stat: &stat::FileStat, view_ref: ViewRef) -> Self {
-        LowerRef {
-            dev: stat.st_dev,
-            ino: stat.st_ino,
-            view_ref: view_ref,
-        }
-    }
-
-    fn lower_id(&self) -> LowerId {
-        LowerId { dev: self.dev, ino: self.ino }
-    }
-}
 
 fn stat_to_fuser_kind(stat: &stat::FileStat) -> FileType {
     match stat.st_mode & 0o170000 {
@@ -204,7 +192,7 @@ const LOWER_PATH: &str = "/tmp/lower";
 const MAX_STATIC_FUSE_ENTRIES: u64 = 1000;
 
 struct InodeMappingData {
-    lower_to_fuse: HashMap<LowerRef, INodeNo>,
+    lower_to_fuse: HashMap<ViewId, HashMap<LowerInodeId, INodeNo>>,
     file_infos: HashMap<INodeNo, FileInfo>,
     next_fuse_ino: u64,
 }
@@ -213,9 +201,9 @@ struct InodeMapping(Mutex<InodeMappingData>);
 
 #[derive(Clone)]
 struct FileInfo {
-    lower_id: LowerId,
+    lower_id: LowerInodeId,
     fd: Arc<Mutex<OwnedFd>>,
-    view_ref: ViewRef
+    view_id: ViewId
 }
 
 impl FileInfo {
@@ -252,13 +240,6 @@ impl FileInfo {
         f(&fd)
     }
 
-    fn lower_ref(&self) -> LowerRef {
-        LowerRef {
-            dev: self.lower_id.dev,
-            ino: self.lower_id.ino,
-            view_ref: self.view_ref.clone(),
-        }
-    }
 }
 
 impl InodeMapping {
@@ -267,15 +248,16 @@ impl InodeMapping {
         mapping.file_infos.get(fuse_ino).cloned()
     }
 
-    fn lower_to_fuse(&self, lower_id: &LowerRef) -> Option<INodeNo> {
+    fn lower_to_fuse(&self, view_id: &ViewId, lower_id: &LowerInodeId) -> Option<INodeNo> {
         let mapping = self.0.lock().unwrap();
-        return mapping.lower_to_fuse.get(lower_id).cloned();
+        return mapping.lower_to_fuse.get(view_id).and_then(|m| m.get(lower_id).cloned());
     }
 
     fn insert_from_parent_and_filename(
         &self,
         parent: FileInfo,
-        file_lower_ref: LowerRef,
+        view_id: &ViewId,
+        lower_id: &LowerInodeId,
         filename: &str
     ) -> Result<INodeNo, nix::errno::Errno> {
         let maybe_fd = parent.with_path_fd(|parent_fd| {
@@ -291,23 +273,27 @@ impl InodeMapping {
             return Err(maybe_fd.unwrap_err());
         };
 
-        Ok(self.insert_path_fd(file_lower_ref, fd))
+        Ok(self.insert_path_fd(view_id, lower_id, fd))
     }
 
     fn insert_path_fd(
         &self,
-        lower_ref: LowerRef,
+        view_id: &ViewId,
+        lower_id: &LowerInodeId,
         fd: OwnedFd
     ) -> INodeNo {
         let mut mapping = self.0.lock().unwrap();
 
         let new_fuse_ino = INodeNo(mapping.next_fuse_ino);
         mapping.next_fuse_ino += 1;
-        mapping.lower_to_fuse.insert(lower_ref.clone(), new_fuse_ino);
+        mapping.lower_to_fuse
+            .entry(view_id.clone())
+            .or_insert_with(HashMap::new)
+            .insert(lower_id.clone(), new_fuse_ino);
         mapping.file_infos.insert(new_fuse_ino, FileInfo {
-            lower_id: lower_ref.lower_id(),
+            lower_id: lower_id.clone(),
             fd: Arc::new(Mutex::new(fd)),
-            view_ref: lower_ref.view_ref.clone()
+            view_id: view_id.clone()
         });
         new_fuse_ino
     }
@@ -349,7 +335,7 @@ struct View {
     name: String,
 
     actions: boxcar::Vec<Arc<Action>>,
-    ino_tracker_registration: Arc<ResourceUserRegistration<LowerId>>,
+    ino_tracker_registration: Arc<ResourceUserRegistration<LowerInodeId>>,
     lookup_tracker_registration: Arc<ResourceUserRegistration<LowerLookup>>,
 }
 
@@ -360,8 +346,8 @@ impl View {
         self.actions.push(Arc::new(action));
     }
 
-    fn get_view_ref(&self) -> ViewRef {
-        ViewRef::ViewName(self.name.clone())
+    fn get_view_id(&self) -> ViewId {
+        ViewId::ViewName(self.name.clone())
     }
 }
 
@@ -425,7 +411,7 @@ struct HelloFS {
 
     open_files: OpenFiles,
 
-    ino_tracker: ResourceTracker<LowerId>,
+    ino_tracker: ResourceTracker<LowerInodeId>,
     lookup_tracker: ResourceTracker<LowerLookup>,
 }
 
@@ -441,17 +427,17 @@ impl HelloFS {
             return INodeScope::NoScope;
         };
 
-        if matches!(file_info.view_ref, NoView) {
+        if matches!(file_info.view_id, NoView) {
             return INodeScope::NoScope;
         }
 
-        match self.resolve_view_ref(&file_info.view_ref) {
+        match self.resolve_view_id(&file_info.view_id) {
             Ok(view) => INodeScope::InsideView(view, file_info),
             Err(err) => panic!("Bug: {}", err),
         }
     }
 
-    fn resolve_lower_id_or_panic(&self, ino: INodeNo) -> LowerId {
+    fn resolve_lower_id_or_panic(&self, ino: INodeNo) -> LowerInodeId {
         let file_info = self.inode_mapping.get_file_info(&ino).expect(
             "Bug: lower id could not be resolved."
         );
@@ -527,8 +513,8 @@ impl HelloFS {
         }
     }
 
-    fn resolve_view_ref(&self, view_ref: &ViewRef) -> Result<Arc<View>, String> {
-        let ViewName(view_name) = view_ref else {
+    fn resolve_view_id(&self, view_id: &ViewId) -> Result<Arc<View>, String> {
+        let ViewName(view_name) = view_id else {
             return Err("ViewRef has no view name.".to_owned());
         };
 
@@ -626,16 +612,16 @@ impl HelloFS {
                 continue;
             };
 
-            let view_ref = view.get_view_ref();
-            let lower_id = LowerRef::from_stat_result(&stat_result, view_ref.clone());
-            let maybe_fuse_ino = self.inode_mapping.lower_to_fuse(&lower_id);
+            let view_id = view.get_view_id();
+            let lower_id = LowerInodeId::from_stat_result(&stat_result);
+            let maybe_fuse_ino = self.inode_mapping.lower_to_fuse(&view_id, &lower_id);
 
             let fuse_ino = match maybe_fuse_ino {
                 Some(fuse_ino) => fuse_ino,
                 None => {
                     let maybe_ino
                         = self.inode_mapping.insert_from_parent_and_filename
-                            (file_info.clone(), lower_id, &filename);
+                            (file_info.clone(), &view_id, &lower_id, &filename);
 
                     match maybe_ino {
                         Ok(fuse_ino) => {  
@@ -730,7 +716,7 @@ impl Filesystem for HelloFS {
 
                 // view of parent becomes view of child.
                 let view = parent_view;
-                let view_ref = view.get_view_ref();
+                let view_id = view.get_view_id();
 
                 let Ok(stat) = stat_result else {
                     self.new_action(
@@ -745,15 +731,15 @@ impl Filesystem for HelloFS {
                     return;
                 };
 
-                let lower_id = LowerRef::from_stat_result(&stat, view_ref);
-                let maybe_fuse_ino = self.inode_mapping.lower_to_fuse(&lower_id);
+                let lower_id = LowerInodeId::from_stat_result(&stat);
+                let maybe_fuse_ino = self.inode_mapping.lower_to_fuse(&view_id, &lower_id);
 
                 let fuse_ino = match maybe_fuse_ino {
                     Some(fuse_ino) => fuse_ino,
                     None => {
                         let maybe_ino =
                             self.inode_mapping.insert_from_parent_and_filename
-                                (parent_info, lower_id, name.to_str().unwrap());
+                                (parent_info, &view_id, &lower_id, name.to_str().unwrap());
 
                         match maybe_ino {
                             Ok(fuse_ino) => {
@@ -834,12 +820,13 @@ impl Filesystem for HelloFS {
             }
         };
 
-        let lower_id = LowerRef::from_stat_result(&stat, view.get_view_ref());
+        let lower_id = LowerInodeId::from_stat_result(&stat);
 
         let maybe_fuse_ino
             = self.inode_mapping.insert_from_parent_and_filename(
                 parent_info, 
-                lower_id,
+                &view.get_view_id(),
+                &lower_id,
                 name.to_str().unwrap()
             );
         
@@ -1285,7 +1272,7 @@ fn main() {
         next_fuse_ino: MAX_STATIC_FUSE_ENTRIES,
     }));
 
-    let ino_tracker: ResourceTracker<LowerId> = ResourceTracker::new();
+    let ino_tracker: ResourceTracker<LowerInodeId> = ResourceTracker::new();
     let lookup_tracker: ResourceTracker<LowerLookup> = ResourceTracker::new();
 
     let names = vec!["test", "test2"];
@@ -1298,12 +1285,13 @@ fn main() {
             Mode::empty()
         ).unwrap();
         let stat = nix::sys::stat::fstat(&lower_fd).unwrap();
-        let view_ref = ViewName(name.to_string());
-        let lower_id = LowerRef::from_stat_result(&stat, view_ref);
+        let view_id = ViewName(name.to_string());
+        let lower_id = LowerInodeId::from_stat_result(&stat);
 
         // Inode mapping for the root directory of the lower filesystem
         let main_ino = inode_mapping.insert_path_fd(
-            lower_id,
+            &view_id,
+            &lower_id,
             lower_fd
         );
         let test_view = View {
