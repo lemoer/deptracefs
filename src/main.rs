@@ -3,7 +3,6 @@ mod common;
 use std::fmt;
 use std::os::fd::AsFd;
 use std::os::fd::AsRawFd;
-use std::os::fd::BorrowedFd;
 use std::os::fd::OwnedFd;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -348,7 +347,7 @@ impl OpenFiles {
 
 struct View {
     main_ino: INodeNo,
-    name: String,
+    id: ViewId,
 
     actions: boxcar::Vec<Arc<Action>>,
     ino_tracker_registration: Arc<ResourceUserRegistration<LowerInodeId>>,
@@ -357,13 +356,9 @@ struct View {
 
 impl View {
     fn consume_action(&self, action: Action) {
-        println!("View {} -> Action: {}", self.name, action);
+        println!("View {} -> Action: {}", self.id, action);
 
         self.actions.push(Arc::new(action));
-    }
-
-    fn get_view_id(&self) -> ViewId {
-        self.name.clone()
     }
 }
 
@@ -872,7 +867,7 @@ impl Filesystem for HelloFS {
         atime: Option<fuser::TimeOrNow>,
         mtime: Option<fuser::TimeOrNow>,
         _ctime: Option<std::time::SystemTime>,
-        fh: Option<FileHandle>,
+        _fh: Option<FileHandle>,
         _crtime: Option<std::time::SystemTime>, // only used in macos
         _chgtime: Option<std::time::SystemTime>, // only used in macos
         _bkuptime: Option<std::time::SystemTime>, // only used in macos
@@ -1059,7 +1054,7 @@ impl Filesystem for HelloFS {
 
         let file_handle = self.open_files.insert(owned_fd);
 
-        println!("open: Inode {} opened with file handle {} in view {:?}", ino.0, file_handle.0, view.name);
+        println!("open: Inode {} opened with file handle {} in view {:?}", ino.0, file_handle.0, view.id);
 
         reply.opened(file_handle, FopenFlags::FOPEN_DIRECT_IO);
     }
@@ -1241,7 +1236,7 @@ fn main() {
     let lookup_tracker: ResourceTracker<LowerLookup> = ResourceTracker::new();
 
     let names = vec!["test", "test2"];
-    let views = names.into_iter().map(|name| {
+    let views = names.into_iter().map(|id| {
         // Open dir fd
         let lower_path = std::path::Path::new(LOWER_PATH);
         let lower_fd = nix::fcntl::open(
@@ -1250,7 +1245,7 @@ fn main() {
             Mode::empty()
         ).unwrap();
         let stat = nix::sys::stat::fstat(&lower_fd).unwrap();
-        let view_id = name.to_string();
+        let view_id = id.to_string();
         let lower_id = LowerInodeId::from_stat_result(&stat);
 
         // Inode mapping for the root directory of the lower filesystem
@@ -1261,12 +1256,12 @@ fn main() {
         );
         let test_view = View {
             main_ino: main_ino,
-            name: name.to_string(),
+            id: id.to_string(),
             actions: boxcar::Vec::new(),
             ino_tracker_registration: ino_tracker.register(),
             lookup_tracker_registration: lookup_tracker.register(),
         };
-        (name.to_string(), Arc::new(test_view))
+        (id.to_string(), Arc::new(test_view))
     }).collect::<HashMap<_, _>>();
 
     let fs = HelloFS {
