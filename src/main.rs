@@ -550,6 +550,13 @@ impl HelloFS {
             = parent_handle.fstat_child(filename);
 
         let Ok(stat_result) = maybe_stat_result else {
+            self.new_action(
+                view,
+                Action::FailedLookup {
+                    parent: parent_ino,
+                    name: filename.to_string()
+                }
+            );
             return Err(format!("Failed to stat entry: {}", filename));
         };
 
