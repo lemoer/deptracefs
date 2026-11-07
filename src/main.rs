@@ -1250,7 +1250,8 @@ fn main() {
             OFlag::O_PATH | OFlag::O_CLOEXEC,
             Mode::empty()
         ).unwrap();
-        let stat = nix::sys::stat::fstat(&lower_fd).unwrap();
+        let stat = nix::sys::stat::fstat(&lower_fd)
+            .expect(&format!("Could not stat lower path {}", LOWER_PATH));
         let view_id = id.to_string();
         let lower_id = LowerInodeId::from_stat_result(&stat);
 
