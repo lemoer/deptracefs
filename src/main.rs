@@ -30,6 +30,7 @@ use fuser::OpenFlags;
 use fuser::ReplyAttr;
 use fuser::ReplyData;
 use fuser::ReplyDirectory;
+use fuser::ReplyEmpty;
 use fuser::ReplyEntry;
 use fuser::Request;
 
@@ -47,6 +48,7 @@ use nix::unistd::Uid;
 use nix::unistd::fchownat;
 use nix::unistd::ftruncate;
 
+use crate::Action::Unlink;
 use crate::INodeScope::InsideView;
 use crate::common::args::CommonArgs;
 use crate::resource_tracker::MarkResult;
@@ -373,6 +375,8 @@ enum Action {
     SetAttributes { file: INodeNo },
     Rename { file: INodeNo, new_name: String },
     Move { file: INodeNo, new_parent: INodeNo },
+    Unlink { parent: INodeNo, name: String },
+    FailedUnlink { parent: INodeNo, name: String },
 }
 
 impl fmt::Display for Action {
@@ -407,6 +411,12 @@ impl fmt::Display for Action {
             }
             Action::SetAttributes { file } => {
                 write!(f, "SetAttributes {{ file: {} }}", file.0)
+            }
+            Action::Unlink { parent, name } => {
+                write!(f, "Unlink {{ name: {}, parent: {} }}", name, parent)
+            }
+            Action::FailedUnlink { parent, name } => {
+                write!(f, "UnlinkFailed {{ name: {}, parent: {} }}", name, parent)
             }
         }
     }
@@ -478,6 +488,9 @@ impl HelloFS {
             } | Action::FailedLookup {
                 parent: parent_ino,
                 name: ref filename
+            } | Action::FailedUnlink { 
+                parent: parent_ino,
+                name: ref filename
             } => {
                 let parent_lower_id = self.resolve_lower_id_or_panic(parent_ino);
                 let lower_lookup = LowerLookup {
@@ -490,7 +503,13 @@ impl HelloFS {
                     Arc::new(lower_lookup)
                 )
             }
-            Action::Create { parent, ref name, .. } => {
+            Action::Create { 
+                parent,
+                ref name, .. 
+            } | Action::Unlink {
+                parent,
+                ref name
+            } => {
                 let parent_lower_id = self.resolve_lower_id_or_panic(parent);
                 let lower_lookup = LowerLookup {
                     parent: parent_lower_id,
@@ -1219,6 +1238,55 @@ impl Filesystem for HelloFS {
             }
         }
         reply.ok();
+    }
+
+    fn unlink(
+        &self,
+        _req: &Request,
+        parent: INodeNo,
+        name: &OsStr,
+        reply: ReplyEmpty,
+    ) {
+        let InsideView(view, parent_access_handle) =
+            self.inode_scope(parent)
+        else {
+            // outside of views, we do not support unlink.
+            reply.error(Errno::ENOTSUP);
+            return;
+        };
+
+        let result = parent_access_handle.with_path_fd(|dirfd| {
+            nix::unistd::unlinkat(
+                dirfd,
+                name,
+                nix::unistd::UnlinkatFlags::NoRemoveDir
+            )
+        });
+
+        let name_str = name.to_str().unwrap().to_string();
+
+        match result {
+            Ok(()) => {
+                self.new_action(
+                    &view,
+                    Action::Unlink {
+                        parent,
+                        name: name_str
+                    }
+                );
+                reply.ok();
+            },
+            Err(errno) => {
+                self.new_action(
+                    &view,
+                    Action::FailedUnlink {
+                        parent,
+                        name: name_str
+                    }
+                );
+                reply.error(Errno::from_i32(errno as i32));
+            }
+        }
     }
 }
 
