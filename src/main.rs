@@ -364,12 +364,12 @@ impl View {
     }
 }
 
-struct ParentAndName {
+struct FileLocation {
     parent: INodeNo,
     name: String,
 }
 
-impl Display for ParentAndName {
+impl Display for FileLocation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{{ parent: {}, name: {} }}", self.parent.0, self.name)
     }
@@ -380,9 +380,9 @@ type InodeOrErrno = Result<INodeNo, i32>;
 type OkOrErrno = Result<(), i32>;
 
 enum Action {
-    Lookup { resource: ParentAndName, result: InodeOrNothing },
-    Create { resource: ParentAndName, result: InodeOrErrno },
-    Unlink { resource: ParentAndName, result: OkOrErrno },
+    Lookup { location: FileLocation, result: InodeOrNothing },
+    Create { location: FileLocation, result: InodeOrErrno },
+    Unlink { location: FileLocation, result: OkOrErrno },
     Read { file: INodeNo },
     Write { file: INodeNo },
     DirListing { dir: INodeNo },
@@ -394,8 +394,8 @@ enum Action {
 impl fmt::Display for Action {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Action::Lookup { resource, result } => {
-                write!(f, "Lookup {} -> {:?}", resource, result)
+            Action::Lookup { location, result } => {
+                write!(f, "Lookup {} -> {:?}", location, result)
             }
             Action::Read { file } => {
                 write!(f, "Read {{ file: {} }}", file.0)
@@ -406,8 +406,8 @@ impl fmt::Display for Action {
             Action::Rename { file, new_name } => {
                 write!(f, "Rename {{ file: {}, new_name: {} }}", file.0, new_name)
             }
-            Action::Create { resource, result } => {
-                write!(f, "Create {} -> {:?}", resource, result)
+            Action::Create { location, result } => {
+                write!(f, "Create {} -> {:?}", location, result)
             }
             Action::Move { file, new_parent } => {
                 write!(f, "Move {{ file: {}, new_parent: {} }}", file.0, new_parent.0)
@@ -418,8 +418,8 @@ impl fmt::Display for Action {
             Action::SetAttributes { file } => {
                 write!(f, "SetAttributes {{ file: {} }}", file.0)
             }
-            Action::Unlink { resource, result } => {
-                write!(f, "Unlink {} -> {:?}", resource, result)
+            Action::Unlink { location, result } => {
+                write!(f, "Unlink {} -> {:?}", location , result)
             }
         }
     }
@@ -490,16 +490,16 @@ impl HelloFS {
                 )
             }
             Action::Lookup {
-                ref resource,
+                ref location,
                 result: _
             } | Action::Unlink {
-                ref resource,
+                ref location,
                 result: Err(_)
             } => {
-                let parent_lower_id = self.resolve_lower_id_or_panic(resource.parent);
+                let parent_lower_id = self.resolve_lower_id_or_panic(location.parent);
                 let lower_lookup = LowerLookup {
                     parent: parent_lower_id,
-                    name: resource.name.clone(),
+                    name: location.name.clone(),
                 };
 
                 self.lookup_tracker.mark_access(
@@ -508,16 +508,16 @@ impl HelloFS {
                 )
             }
             Action::Create { 
-                ref resource,
+                ref location,
                 result: Ok(_) // TODO: dropping this is evil. It should modify.
             } | Action::Unlink {
-                ref resource,
+                ref location,
                 result: Ok(())
             } => {
-                let parent_lower_id = self.resolve_lower_id_or_panic(resource.parent);
+                let parent_lower_id = self.resolve_lower_id_or_panic(location.parent);
                 let lower_lookup = LowerLookup {
                     parent: parent_lower_id,
-                    name: resource.name.clone(),
+                    name: location.name.clone(),
                 };
 
                 self.lookup_tracker.mark_modification(
@@ -571,7 +571,7 @@ impl HelloFS {
     ) -> Result<(INodeNo, stat::FileStat), String> {
         let maybe_stat_result
             = parent_handle.fstat_child(filename);
-        let resource = ParentAndName {
+        let location = FileLocation {
             parent: parent_ino,
             name: filename.to_string(),
         };
@@ -580,7 +580,7 @@ impl HelloFS {
             self.new_action(
                 view,
                 Action::Lookup {
-                    resource: resource,
+                    location,
                     result: Err(())
                 }
             );
@@ -603,7 +603,7 @@ impl HelloFS {
         self.new_action(
             view,
             Action::Lookup {
-                resource: resource,
+                location,
                 result: Ok(fuse_ino)
             }
         );
@@ -788,7 +788,7 @@ impl Filesystem for HelloFS {
             return;
         };
 
-        let resource = ParentAndName {
+        let location = FileLocation {
             parent,
             name: name.to_str().unwrap().to_string()
         };
@@ -810,7 +810,7 @@ impl Filesystem for HelloFS {
             Ok(fd) => fd,
             Err(e) => {
                 self.new_action(&view, Action::Create {
-                    resource: resource,
+                    location,
                     result: Err(e as i32)
                 });
                 reply.error(Errno::from_i32(e as i32));
@@ -850,7 +850,7 @@ impl Filesystem for HelloFS {
         self.new_action(
             &view,
             Action::Create {
-                resource: resource,
+                location,
                 result: Ok(fuse_ino)
             }
         );
@@ -1274,7 +1274,7 @@ impl Filesystem for HelloFS {
             return;
         };
 
-        let resource = ParentAndName {
+        let location = FileLocation {
             parent,
             name: name.to_str().unwrap().to_string(),
         };
@@ -1292,7 +1292,7 @@ impl Filesystem for HelloFS {
                 self.new_action(
                     &view,
                     Action::Unlink {
-                        resource: resource,
+                        location,
                         result: Ok(())
                     }
                 );
@@ -1302,7 +1302,7 @@ impl Filesystem for HelloFS {
                 self.new_action(
                     &view,
                     Action::Unlink {
-                        resource: resource,
+                        location,
                         result: Err(errno as i32)
                     }
                 );
