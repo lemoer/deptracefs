@@ -433,6 +433,9 @@ struct HelloFS {
 
     ino_tracker: ResourceTracker<LowerInodeId>,
     lookup_tracker: ResourceTracker<LowerLookup>,
+
+    fuse_uid: nix::unistd::Uid,
+    fuse_gid: nix::unistd::Gid,
 }
 
 enum INodeScope {
@@ -441,11 +444,13 @@ enum INodeScope {
 }
 
 impl HelloFS {
-    fn inode_scope(&self, ino: INodeNo) -> INodeScope {
+    fn inode_scope(&self, req: &Request, ino: INodeNo) -> INodeScope {
         let Some(access_handle) = self.inode_mapping.get_access_handle(&ino)
         else {
             return INodeScope::NoScope;
         };
+
+        self.assert_same_rights(req, ino);
 
         match self.resolve_view_id(&access_handle.view_id) {
             Ok(view) => INodeScope::InsideView(view, access_handle),
@@ -683,11 +688,20 @@ impl HelloFS {
         reply.ok();
     }
 
+    fn assert_same_rights(&self, req: &Request, ino: INodeNo) {
+        let uid = req.uid();
+        let gid = req.gid();
+        
+        assert!(self.fuse_uid == nix::unistd::Uid::from_raw(uid),
+            "process with user {} tried to access inode {}, but we run with user {}", uid, ino.0, self.fuse_uid);
+        assert!(self.fuse_gid == nix::unistd::Gid::from_raw(gid),
+            "process with gid {} tried to access inode {}, but we run with group {}", gid, ino.0, self.fuse_gid);
+    }
 }
 
 impl Filesystem for HelloFS {
-    fn lookup(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
-        match self.inode_scope(parent) {
+    fn lookup(&self, req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
+        match self.inode_scope(req, parent) {
             INodeScope::NoScope => {
                 if u64::from(parent) == 1 && name.to_str() == Some("hello.txt") {
                     reply.entry(&TTL, &HELLO_TXT_ATTR, fuser::Generation(0));
@@ -756,7 +770,7 @@ impl Filesystem for HelloFS {
 
     fn create(
         &self,
-        _req: &Request,
+        req: &Request,
         parent: INodeNo,
         name: &OsStr,
         mode: u32,
@@ -765,7 +779,7 @@ impl Filesystem for HelloFS {
         reply: fuser::ReplyCreate,
     ) {
         let InsideView(view, parent_handle)
-            = self.inode_scope(parent)
+            = self.inode_scope(req, parent)
         else {
             println!("create: Inode {} is not inside a view.", parent.0);
             reply.error(Errno::EPERM);
@@ -883,7 +897,7 @@ impl Filesystem for HelloFS {
 
     fn setattr(
         &self,
-        _req: &Request,
+        req: &Request,
         ino: INodeNo,
         mode: Option<u32>,
         uid: Option<u32>,
@@ -900,7 +914,7 @@ impl Filesystem for HelloFS {
         reply: ReplyAttr,
     )
     {
-        let InsideView(view, access_handle) = self.inode_scope(ino) else {
+        let InsideView(view, access_handle) = self.inode_scope(req, ino) else {
             println!("setattr: Inode {} is not inside a view.", ino.0);
             reply.error(Errno::EPERM);
             return;
@@ -1050,19 +1064,18 @@ impl Filesystem for HelloFS {
 
     fn open(
         &self,
-        _req: &Request,
+        req: &Request,
         ino: INodeNo,
         flags: OpenFlags,
         reply: fuser::ReplyOpen,
     ) {
         let InsideView(view, access_handle)
-            = self.inode_scope(ino)
+            = self.inode_scope(req, ino)
         else {
             println!("open: Inode {} is not inside a view.", ino.0);
             reply.opened(FileHandle(0), FopenFlags::FOPEN_DIRECT_IO);
             return;
         };
-
 
         let open_flags = OFlag::from_bits_truncate(flags.0);
         let res
@@ -1100,7 +1113,7 @@ impl Filesystem for HelloFS {
 
     fn read(
         &self,
-        _req: &Request,
+        req: &Request,
         ino: INodeNo,
         fh: FileHandle,
         offset: u64,
@@ -1109,7 +1122,7 @@ impl Filesystem for HelloFS {
         _lock_owner: Option<LockOwner>,
         reply: ReplyData,
     ) {
-        match self.inode_scope(ino) {
+        match self.inode_scope(req, ino) {
             INodeScope::NoScope => {
                 println!("read: Inode {} is not inside a view.", ino.0);
                 let thread_idx = THREAD_INDEX.with(|idx| match idx.get() {
@@ -1167,7 +1180,7 @@ impl Filesystem for HelloFS {
 
     fn write(
         &self,
-        _req: &Request,
+        req: &Request,
         _ino: INodeNo,
         fh: FileHandle,
         offset: u64,
@@ -1177,7 +1190,7 @@ impl Filesystem for HelloFS {
         _lock_owner: Option<LockOwner>,
         reply: fuser::ReplyWrite,
     ) {
-        let InsideView(view, _) = self.inode_scope(_ino) else {
+        let InsideView(view, _) = self.inode_scope(req, _ino) else {
             // Static files are read-only, so we don't allow writes to them
             reply.error(Errno::EPERM);
             return;
@@ -1210,14 +1223,14 @@ impl Filesystem for HelloFS {
 
     fn readdir(
         &self,
-        _req: &Request,
+        req: &Request,
         ino: INodeNo,
         _fh: FileHandle,
         offset: u64,
         mut reply: ReplyDirectory,
     ) {
-        if let InsideView(view, _) = self.inode_scope(ino){
-            return self.readdir_view(view, _req, ino, _fh, offset, reply);
+        if let InsideView(view, _) = self.inode_scope(req, ino){
+            return self.readdir_view(view, req, ino, _fh, offset, reply);
         }
 
         let mut entries = vec![
@@ -1242,13 +1255,13 @@ impl Filesystem for HelloFS {
 
     fn unlink(
         &self,
-        _req: &Request,
+        req: &Request,
         parent: INodeNo,
         name: &OsStr,
         reply: ReplyEmpty,
     ) {
         let InsideView(view, parent_access_handle) =
-            self.inode_scope(parent)
+            self.inode_scope(req, parent)
         else {
             // outside of views, we do not support unlink.
             reply.error(Errno::ENOTSUP);
@@ -1355,6 +1368,9 @@ fn main() {
 
         ino_tracker: ino_tracker,
         lookup_tracker: lookup_tracker,
+
+        fuse_gid: nix::unistd::Gid::current(),
+        fuse_uid: nix::unistd::Uid::current(),
     };
 
     fuser::mount(fs, &args.common_args.mount_point, &cfg).unwrap();
