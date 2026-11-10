@@ -364,9 +364,15 @@ impl View {
     }
 }
 
+struct ParentAndName {
+    parent: INodeNo,
+    name: String,
+}
+
+type InodeOrNothing = Result<INodeNo, ()>;
+
 enum Action {
-    FailedLookup { parent: INodeNo, name: String },
-    Lookup { file: INodeNo, parent: INodeNo, filename: String},
+    Lookup { resource: ParentAndName, result: InodeOrNothing },
     Read { file: INodeNo },
     Write { file: INodeNo },
     DirListing { dir: INodeNo },
@@ -382,11 +388,8 @@ enum Action {
 impl fmt::Display for Action {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Action::FailedLookup { parent, name } => {
-                write!(f, "FailedLookup {{ parent: {}, name: {} }}", parent.0, name)
-            }
-            Action::Lookup { file, parent, filename } => {
-                write!(f, "Lookup {{ file: {}, parent: {}, filename: {} }}", file.0, parent.0, filename)
+            Action::Lookup { resource: ParentAndName { parent, name }, result } => {
+                write!(f, "Lookup {{ parent: {}, name: {} }} -> {:?}", parent.0, name, result)
             }
             Action::Read { file } => {
                 write!(f, "Read {{ file: {} }}", file.0)
@@ -487,20 +490,16 @@ impl HelloFS {
                 )
             }
             Action::Lookup {
-                parent: parent_ino,
-                ref filename,
-                ..
-            } | Action::FailedLookup {
-                parent: parent_ino,
-                name: ref filename
+                resource: ParentAndName { parent, ref name },
+                result: _
             } | Action::FailedUnlink { 
-                parent: parent_ino,
-                name: ref filename
+                parent,
+                ref name
             } => {
-                let parent_lower_id = self.resolve_lower_id_or_panic(parent_ino);
+                let parent_lower_id = self.resolve_lower_id_or_panic(parent);
                 let lower_lookup = LowerLookup {
                     parent: parent_lower_id,
-                    name: filename.clone(),
+                    name: name.clone(),
                 };
 
                 self.lookup_tracker.mark_access(
@@ -572,13 +571,17 @@ impl HelloFS {
     ) -> Result<(INodeNo, stat::FileStat), String> {
         let maybe_stat_result
             = parent_handle.fstat_child(filename);
+        let resource = ParentAndName {
+            parent: parent_ino,
+            name: filename.to_string(),
+        };
 
         let Ok(stat_result) = maybe_stat_result else {
             self.new_action(
                 view,
-                Action::FailedLookup {
-                    parent: parent_ino,
-                    name: filename.to_string()
+                Action::Lookup {
+                    resource: resource,
+                    result: Err(())
                 }
             );
             return Err(format!("Failed to stat entry: {}", filename));
@@ -600,9 +603,8 @@ impl HelloFS {
         self.new_action(
             view,
             Action::Lookup {
-                file: fuse_ino,
-                parent: parent_ino,
-                filename: filename.to_string()
+                resource: resource,
+                result: Ok(fuse_ino)
             }
         );
 
