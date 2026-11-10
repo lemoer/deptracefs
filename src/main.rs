@@ -1,6 +1,7 @@
 mod common;
 
 use std::fmt;
+use std::fmt::Display;
 use std::os::fd::AsFd;
 use std::os::fd::AsRawFd;
 use std::os::fd::OwnedFd;
@@ -48,7 +49,6 @@ use nix::unistd::Uid;
 use nix::unistd::fchownat;
 use nix::unistd::ftruncate;
 
-use crate::Action::Unlink;
 use crate::INodeScope::InsideView;
 use crate::common::args::CommonArgs;
 use crate::resource_tracker::MarkResult;
@@ -369,27 +369,33 @@ struct ParentAndName {
     name: String,
 }
 
+impl Display for ParentAndName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{{ parent: {}, name: {} }}", self.parent.0, self.name)
+    }
+}
+
 type InodeOrNothing = Result<INodeNo, ()>;
+type InodeOrErrno = Result<INodeNo, i32>;
+type OkOrErrno = Result<(), i32>;
 
 enum Action {
     Lookup { resource: ParentAndName, result: InodeOrNothing },
+    Create { resource: ParentAndName, result: InodeOrErrno },
+    Unlink { resource: ParentAndName, result: OkOrErrno },
     Read { file: INodeNo },
     Write { file: INodeNo },
     DirListing { dir: INodeNo },
-    Create { file: INodeNo, parent: INodeNo, name: String },
-    CreateFailed { parent: INodeNo, name: String },
     SetAttributes { file: INodeNo },
     Rename { file: INodeNo, new_name: String },
     Move { file: INodeNo, new_parent: INodeNo },
-    Unlink { parent: INodeNo, name: String },
-    FailedUnlink { parent: INodeNo, name: String },
 }
 
 impl fmt::Display for Action {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Action::Lookup { resource: ParentAndName { parent, name }, result } => {
-                write!(f, "Lookup {{ parent: {}, name: {} }} -> {:?}", parent.0, name, result)
+            Action::Lookup { resource, result } => {
+                write!(f, "Lookup {} -> {:?}", resource, result)
             }
             Action::Read { file } => {
                 write!(f, "Read {{ file: {} }}", file.0)
@@ -400,11 +406,8 @@ impl fmt::Display for Action {
             Action::Rename { file, new_name } => {
                 write!(f, "Rename {{ file: {}, new_name: {} }}", file.0, new_name)
             }
-            Action::Create { file, parent, name } => {
-                write!(f, "Create {{ file: {}, parent: {}, name: {} }}", file.0, parent.0, name)
-            }
-            Action::CreateFailed { parent, name } => {
-                write!(f, "CreateFailed {{ parent: {}, name: {} }}", parent.0, name)
+            Action::Create { resource, result } => {
+                write!(f, "Create {} -> {:?}", resource, result)
             }
             Action::Move { file, new_parent } => {
                 write!(f, "Move {{ file: {}, new_parent: {} }}", file.0, new_parent.0)
@@ -415,11 +418,8 @@ impl fmt::Display for Action {
             Action::SetAttributes { file } => {
                 write!(f, "SetAttributes {{ file: {} }}", file.0)
             }
-            Action::Unlink { parent, name } => {
-                write!(f, "Unlink {{ name: {}, parent: {} }}", name, parent)
-            }
-            Action::FailedUnlink { parent, name } => {
-                write!(f, "UnlinkFailed {{ name: {}, parent: {} }}", name, parent)
+            Action::Unlink { resource, result } => {
+                write!(f, "Unlink {} -> {:?}", resource, result)
             }
         }
     }
@@ -490,16 +490,16 @@ impl HelloFS {
                 )
             }
             Action::Lookup {
-                resource: ParentAndName { parent, ref name },
+                ref resource,
                 result: _
-            } | Action::FailedUnlink { 
-                parent,
-                ref name
+            } | Action::Unlink {
+                ref resource,
+                result: Err(_)
             } => {
-                let parent_lower_id = self.resolve_lower_id_or_panic(parent);
+                let parent_lower_id = self.resolve_lower_id_or_panic(resource.parent);
                 let lower_lookup = LowerLookup {
                     parent: parent_lower_id,
-                    name: name.clone(),
+                    name: resource.name.clone(),
                 };
 
                 self.lookup_tracker.mark_access(
@@ -508,16 +508,16 @@ impl HelloFS {
                 )
             }
             Action::Create { 
-                parent,
-                ref name, .. 
+                ref resource,
+                result: Ok(_) // TODO: dropping this is evil. It should modify.
             } | Action::Unlink {
-                parent,
-                ref name
+                ref resource,
+                result: Ok(())
             } => {
-                let parent_lower_id = self.resolve_lower_id_or_panic(parent);
+                let parent_lower_id = self.resolve_lower_id_or_panic(resource.parent);
                 let lower_lookup = LowerLookup {
                     parent: parent_lower_id,
-                    name: name.clone(),
+                    name: resource.name.clone(),
                 };
 
                 self.lookup_tracker.mark_modification(
@@ -788,6 +788,11 @@ impl Filesystem for HelloFS {
             return;
         };
 
+        let resource = ParentAndName {
+            parent,
+            name: name.to_str().unwrap().to_string()
+        };
+
         let oflag = OFlag::from_bits_truncate(flags);
         let mode = Mode::from_bits_truncate(mode & !umask);
 
@@ -804,9 +809,9 @@ impl Filesystem for HelloFS {
         let fd = match openat_result {
             Ok(fd) => fd,
             Err(e) => {
-                self.new_action(&view, Action::CreateFailed {
-                    parent,
-                    name: name.to_str().unwrap().to_string()
+                self.new_action(&view, Action::Create {
+                    resource: resource,
+                    result: Err(e as i32)
                 });
                 reply.error(Errno::from_i32(e as i32));
                 return;
@@ -845,9 +850,8 @@ impl Filesystem for HelloFS {
         self.new_action(
             &view,
             Action::Create {
-                file: fuse_ino,
-                parent,
-                name: name.to_str().unwrap().to_string()
+                resource: resource,
+                result: Ok(fuse_ino)
             }
         );
 
@@ -1270,6 +1274,11 @@ impl Filesystem for HelloFS {
             return;
         };
 
+        let resource = ParentAndName {
+            parent,
+            name: name.to_str().unwrap().to_string(),
+        };
+
         let result = parent_access_handle.with_path_fd(|dirfd| {
             nix::unistd::unlinkat(
                 dirfd,
@@ -1278,15 +1287,13 @@ impl Filesystem for HelloFS {
             )
         });
 
-        let name_str = name.to_str().unwrap().to_string();
-
         match result {
             Ok(()) => {
                 self.new_action(
                     &view,
                     Action::Unlink {
-                        parent,
-                        name: name_str
+                        resource: resource,
+                        result: Ok(())
                     }
                 );
                 reply.ok();
@@ -1294,9 +1301,9 @@ impl Filesystem for HelloFS {
             Err(errno) => {
                 self.new_action(
                     &view,
-                    Action::FailedUnlink {
-                        parent,
-                        name: name_str
+                    Action::Unlink {
+                        resource: resource,
+                        result: Err(errno as i32)
                     }
                 );
                 reply.error(Errno::from_i32(errno as i32));
