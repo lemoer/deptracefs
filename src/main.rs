@@ -56,6 +56,7 @@ use crate::resource_tracker::Resource;
 use crate::resource_tracker::ResourceTracker;
 use crate::resource_tracker::ResourceUserRegistration;
 
+mod foo;
 mod resource_tracker;
 mod helper;
 
