@@ -81,8 +81,8 @@ impl ResourceState {
             Self::ImportedResourceState { .. } => Some(JustClaimedReason::InitialClaim),
             Self::OwnedResourceState {
                 sealed,
-                owner: old_owner, 
-                generation: old_generation, .. 
+                owner: old_owner,
+                ..
             } => {
                 match (old_owner == new_owner, sealed) {
                     (false, _) => Some(JustClaimedReason::TransferFrom(old_owner)),
