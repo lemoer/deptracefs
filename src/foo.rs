@@ -25,7 +25,7 @@ enum ResourceState {
         owner: ResourceUserRef,
         sealed: bool, // any foreign access seals the resource, which means a new generation
                       // will be required for further modifications
-        foreign_accesses: HashSet<ResourceUserRef>,
+        foreign_accessors: HashSet<ResourceUserRef>,
     },
     ImportedResourceState {
         accessors: HashSet<ResourceUserRef>
@@ -59,7 +59,7 @@ impl ResourceState {
             generation: 0,
             owner,
             sealed: false,
-            foreign_accesses: HashSet::new(),
+            foreign_accessors: HashSet::new(),
         }
     }
 
@@ -102,7 +102,7 @@ impl ResourceState {
             generation: new_generation,
             owner: new_owner,
             sealed: false,
-            foreign_accesses: HashSet::new(),
+            foreign_accessors: HashSet::new(),
         };
 
         *self = new_state;
@@ -126,7 +126,7 @@ impl ResourceState {
                 owner, 
                 generation,
                 sealed,
-                foreign_accesses,
+                foreign_accessors,
             } => {
                 if *owner == user {
                     return AccessCase::AccessClaimed;
@@ -134,7 +134,7 @@ impl ResourceState {
 
                 *sealed = true;
 
-                let was_accessed_before = foreign_accesses.insert(user);
+                let was_accessed_before = foreign_accessors.insert(user);
 
                 return AccessCase::AccessOther {
                     source: AccessSource::ForeignOwnerAccess {
