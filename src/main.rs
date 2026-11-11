@@ -362,6 +362,7 @@ impl View {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
 struct FileLocation {
     parent: INodeNo,
     name: String,
@@ -377,6 +378,7 @@ type InodeOrNothing = Result<INodeNo, ()>;
 type InodeOrErrno = Result<INodeNo, i32>;
 type OkOrErrno = Result<(), i32>;
 
+#[derive(Clone, PartialEq, Eq)]
 enum Action {
     Lookup { location: FileLocation, result: InodeOrNothing },
     Create { location: FileLocation, result: InodeOrErrno },
@@ -581,8 +583,21 @@ impl HelloFS {
             }
             Action::Create { 
                 ref location,
-                result: Ok(_) // TODO: dropping this is evil. We should also mark modification to the ino.
-            } | Action::Unlink {
+                result: Ok(ino)
+            } => {
+                let lookup_claim_case = self.with_lookup_state_locked(location, |state| {
+                    state.claim(view.resource_user)
+                });
+
+                self.log_claim(view, lookup_claim_case, action.clone(), "LKP: ");
+
+                let ino_claim_case = self.with_ino_state_locked(ino, |state| {
+                    state.claim(view.resource_user)
+                });
+
+                self.log_claim(view, ino_claim_case, action, "INO: ");
+            }
+            Action::Unlink {
                 ref location,
                 result: Ok(())
             } => {
