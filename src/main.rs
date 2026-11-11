@@ -52,6 +52,12 @@ use nix::unistd::ftruncate;
 use crate::INodeScope::InsideView;
 use crate::common::args::CommonArgs;
 
+use crate::resource_tracker::AccessCase;
+use crate::resource_tracker::AccessSource;
+use crate::resource_tracker::ClaimCase;
+use crate::resource_tracker::JustClaimedReason;
+use crate::resource_tracker::{ResourceUserAllocater, ResourceUserRef, ResourceState};
+
 mod resource_tracker;
 mod helper;
 
@@ -141,15 +147,11 @@ impl LowerInodeId {
     }
 }
 
-impl Resource for LowerInodeId {}
-
 #[derive(Eq, Hash, PartialEq, Clone)]
 struct LowerLookup {
     parent: LowerInodeId,
     name: String
 }
-
-impl Resource for LowerLookup {}
 
 fn stat_to_fuser_kind(stat: &stat::FileStat) -> FileType {
     match stat.st_mode & 0o170000 {
@@ -348,8 +350,7 @@ struct View {
     id: ViewId,
 
     actions: boxcar::Vec<Arc<Action>>,
-    ino_tracker_registration: Arc<ResourceUserRegistration<LowerInodeId>>,
-    lookup_tracker_registration: Arc<ResourceUserRegistration<LowerLookup>>,
+    resource_user: ResourceUserRef,
 }
 
 impl View {
@@ -430,8 +431,8 @@ struct HelloFS {
 
     open_files: OpenFiles,
 
-    ino_tracker: ResourceTracker<LowerInodeId>,
-    lookup_tracker: ResourceTracker<LowerLookup>,
+    ino_tracker: Mutex<HashMap<LowerInodeId, ResourceState>>,
+    lookup_tracker: Mutex<HashMap<LowerLookup, ResourceState>>,
 
     fuse_uid: nix::unistd::Uid,
     fuse_gid: nix::unistd::Gid,
@@ -465,25 +466,98 @@ impl HelloFS {
         access_handle.lower_id
     }
 
+    fn with_ino_state_locked<F, R>(&self, ino: INodeNo, f: F) -> R
+    where F: FnOnce(&mut ResourceState) -> R {
+        let lower_id = self.resolve_lower_id_or_panic(ino);
+
+        let mut guard = self.ino_tracker.lock().unwrap();
+
+        let resource_state = guard
+            .entry(lower_id)
+            .or_insert_with(|| ResourceState::new_external()); // if this file existed before, we must not have seen it before.
+
+        f(resource_state)
+    }
+
+    fn with_lookup_state_locked<F, R>(&self, location: &FileLocation, f: F) -> R
+    where F: FnOnce(&mut ResourceState) -> R {
+        let parent_lower_id = self.resolve_lower_id_or_panic(location.parent);
+        let lower_lookup = LowerLookup {
+            parent: parent_lower_id,
+            name: location.name.clone(),
+        };
+
+        let mut guard = self.lookup_tracker.lock().unwrap();
+
+        let resource_state = guard
+            .entry(lower_lookup)
+            .or_insert_with(|| ResourceState::new_external());
+
+        f(resource_state)
+    }
+
+    fn log_claim(&self, view: &View, claim_case: ClaimCase, action: Action, prefix: &str) {
+        match claim_case {
+            ClaimCase::AlreadyClaimed => { /* skip */ }
+            ClaimCase::JustClaimed { reason, .. } => {
+                print!("{}", prefix);
+                match reason {
+                    JustClaimedReason::TransferFrom(user) => {
+                        print!("Claimed after transfer from user {:?}: ", user);
+                    }
+                    JustClaimedReason::Reclaim => {
+                        print!("Reclaimed after read by other users: ");
+                    }
+                    JustClaimedReason::InitialClaim => {
+                        print!("Initial claim: ");
+                    }
+                }
+                view.consume_action(action);
+            }
+        }
+    }
+
+    fn log_access(&self, view: &View, access_case: AccessCase, action: Action, prefix: &str) {
+        match access_case {
+            AccessCase::AccessOther { source, was_accessed_before: false } => {
+                print!("{}", prefix);
+                match source {
+                    AccessSource::ExternalAccess => {
+                        print!("External access: ");
+                    }
+                    AccessSource::ForeignOwnerAccess { owner, generation } => {
+                        print!("Foreign owner access by {:?} at generation {}: ", owner, generation);
+                    }
+                }
+                view.consume_action(action);
+            }
+            AccessCase::AccessOther { was_accessed_before: true, .. } => {
+                /* skip */
+            }
+            AccessCase::AccessClaimed => {
+                /* skip */
+            }
+        }
+    }
+
     fn new_action(&self, view: &View, action: Action) {
-        let mark_result = match action {
+        match action {
             Action::Read { file: ino }
             | Action::DirListing { dir: ino } => {
-                let lower_id = self.resolve_lower_id_or_panic(ino);
+                let access_case = self.with_ino_state_locked(ino, |state| {
+                    state.access(view.resource_user)
+                });
 
-                self.ino_tracker.mark_access(
-                    view.ino_tracker_registration.clone(),
-                    Arc::new(lower_id)
-                )
+                self.log_access(view, access_case, action, "INO: ");
+
             }
             Action::Write { file: ino } 
             | Action::SetAttributes { file: ino } => {
-                let lower_id = self.resolve_lower_id_or_panic(ino);
+                let claim_case = self.with_ino_state_locked(ino, |state| {
+                    state.claim(view.resource_user)
+                });
 
-                self.ino_tracker.mark_modification(
-                    view.ino_tracker_registration.clone(),
-                    Arc::new(lower_id)
-                )
+                self.log_claim(view, claim_case, action, "INO: ");
             }
             Action::Lookup {
                 ref location,
@@ -492,50 +566,29 @@ impl HelloFS {
                 ref location,
                 result: Err(_)
             } => {
-                let parent_lower_id = self.resolve_lower_id_or_panic(location.parent);
-                let lower_lookup = LowerLookup {
-                    parent: parent_lower_id,
-                    name: location.name.clone(),
-                };
+                let access_case = self.with_lookup_state_locked(location, |state| {
+                    state.access(view.resource_user)
+                });
 
-                self.lookup_tracker.mark_access(
-                    view.lookup_tracker_registration.clone(),
-                    Arc::new(lower_lookup)
-                )
+                self.log_access(view, access_case, action, "LKP: ");
             }
             Action::Create { 
                 ref location,
-                result: Ok(_) // TODO: dropping this is evil. It should modify.
+                result: Ok(_) // TODO: dropping this is evil. We should also mark modification to the ino.
             } | Action::Unlink {
                 ref location,
                 result: Ok(())
             } => {
-                let parent_lower_id = self.resolve_lower_id_or_panic(location.parent);
-                let lower_lookup = LowerLookup {
-                    parent: parent_lower_id,
-                    name: location.name.clone(),
-                };
+                let claim_result = self.with_lookup_state_locked(location, |state| {
+                    state.claim(view.resource_user)
+                });
 
-                self.lookup_tracker.mark_modification(
-                    view.lookup_tracker_registration.clone(),
-                    Arc::new(lower_lookup)
-                )
+                self.log_claim(view, claim_result, action, "LKP: ");
             }
             _ => {
                 return;
             }
         };
-
-        match mark_result {
-            MarkResult::RepeatedMark => { /* skip */ }
-            MarkResult::FirstMark => {
-                view.consume_action(action);
-            }
-            MarkResult::RepeatedMarkModificationByOthers => {
-                print!("After Modification by Others: ");
-                view.consume_action(action);
-            }
-        }
     }
 
     fn resolve_view_id(&self, view_id: &ViewId) -> Result<Arc<View>, String> {
@@ -1094,8 +1147,6 @@ impl Filesystem for HelloFS {
 
         let file_handle = self.open_files.insert(owned_fd);
 
-        println!("open: Inode {} opened with file handle {} in view {:?}", ino.0, file_handle.0, view.id);
-
         reply.opened(file_handle, FopenFlags::FOPEN_DIRECT_IO);
     }
 
@@ -1324,8 +1375,7 @@ fn main() {
         next_fuse_ino: MAX_STATIC_FUSE_ENTRIES,
     }));
 
-    let ino_tracker: ResourceTracker<LowerInodeId> = ResourceTracker::new();
-    let lookup_tracker: ResourceTracker<LowerLookup> = ResourceTracker::new();
+    let mut resource_user_allocater = ResourceUserAllocater::new();
 
     let names = vec!["test", "test2"];
     let views = names.into_iter().map(|id| {
@@ -1351,8 +1401,7 @@ fn main() {
             main_ino: main_ino,
             id: id.to_string(),
             actions: boxcar::Vec::new(),
-            ino_tracker_registration: ino_tracker.register(),
-            lookup_tracker_registration: lookup_tracker.register(),
+            resource_user: resource_user_allocater.allocate()
         };
         (id.to_string(), Arc::new(test_view))
     }).collect::<HashMap<_, _>>();
@@ -1371,8 +1420,8 @@ fn main() {
             current_fh: AtomicU64::new(0),
         },
 
-        ino_tracker: ino_tracker,
-        lookup_tracker: lookup_tracker,
+        ino_tracker: Mutex::new(HashMap::new()),
+        lookup_tracker: Mutex::new(HashMap::new()),
 
         fuse_gid: nix::unistd::Gid::current(),
         fuse_uid: nix::unistd::Uid::current(),

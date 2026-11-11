@@ -1,25 +1,25 @@
 
 use std::collections::HashSet;
 
-type ResourceUserRef = u64;
+pub type ResourceUserRef = u64;
 
-struct ResourceUserAllocater {
+pub struct ResourceUserAllocater {
     next_id: ResourceUserRef,
 }
 
 impl ResourceUserAllocater {
-    fn new() -> Self {
+    pub fn new() -> Self {
         Self { next_id: 0 }
     }
 
-    fn allocate(&mut self) -> ResourceUserRef {
+    pub fn allocate(&mut self) -> ResourceUserRef {
         let id = self.next_id;
         self.next_id += 1;
         id
     }
 }
 
-enum ResourceState {
+pub enum ResourceState {
     OwnedResourceState {
         generation: u64,
         owner: ResourceUserRef,
@@ -32,29 +32,29 @@ enum ResourceState {
     },
 }
 
-enum JustClaimedReason {
+pub enum JustClaimedReason {
     TransferFrom(ResourceUserRef),
     Reclaim,
     InitialClaim,
 }
 
-enum ClaimCase {
+pub enum ClaimCase {
     AlreadyClaimed,
     JustClaimed { new_generation: u64, reason: JustClaimedReason },
 }
 
-enum AccessSource {
+pub enum AccessSource {
     ExternalAccess,
     ForeignOwnerAccess { owner: ResourceUserRef, generation: u64 },
 }
 
-enum AccessCase {
+pub enum AccessCase {
     AccessOther { source: AccessSource, was_accessed_before: bool },
-    AccessClaimed, // We access some resource, which is already claimed by the user
+    AccessClaimed, // We access some resource, which is currently claimed by the user
 }
 
 impl ResourceState {
-    fn create(owner: ResourceUserRef) -> Self {
+    pub fn new_owned(owner: ResourceUserRef) -> Self {
         Self::OwnedResourceState {
             generation: 0,
             owner,
@@ -63,7 +63,7 @@ impl ResourceState {
         }
     }
 
-    fn imported() -> Self {
+    pub fn new_external() -> Self {
         Self::ImportedResourceState {
             accessors: HashSet::new(),
         }
@@ -76,7 +76,7 @@ impl ResourceState {
         }
     }
 
-    fn claim(&mut self, new_owner: ResourceUserRef) -> ClaimCase {
+    pub fn claim(&mut self, new_owner: ResourceUserRef) -> ClaimCase {
         let maybe_generation_change_reason = match *self {
             Self::ImportedResourceState { .. } => Some(JustClaimedReason::InitialClaim),
             Self::OwnedResourceState {
@@ -110,7 +110,7 @@ impl ResourceState {
         ClaimCase::JustClaimed { new_generation, reason }
     }
 
-    fn access(&mut self, user: ResourceUserRef) -> AccessCase {
+    pub fn access(&mut self, user: ResourceUserRef) -> AccessCase {
         match self {
             Self::ImportedResourceState {
                 accessors
