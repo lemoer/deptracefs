@@ -56,6 +56,7 @@ use crate::resource_tracker::AccessCase;
 use crate::resource_tracker::AccessSource;
 use crate::resource_tracker::ClaimCase;
 use crate::resource_tracker::JustClaimedReason;
+use crate::resource_tracker::LastUse;
 use crate::resource_tracker::{ResourceUserAllocater, ResourceUserRef, ResourceState};
 
 mod resource_tracker;
@@ -502,8 +503,11 @@ impl HelloFS {
             ClaimCase::JustClaimed { reason, .. } => {
                 print!("{}", prefix);
                 match reason {
-                    JustClaimedReason::TransferFrom(user) => {
-                        print!("Claimed after transfer from user {:?}: ", user);
+                    JustClaimedReason::TransferFrom { user, last_use_before_transfer } => {
+                        if let LastUse::InOlderRevision = last_use_before_transfer {
+                            print!("JUMP: ");
+                        }
+                        print!("Claimed after transfer from user {:?} with last use {:?}: ", user, last_use_before_transfer);
                     }
                     JustClaimedReason::Reclaim => {
                         print!("Reclaimed after read by other users: ");
@@ -519,20 +523,23 @@ impl HelloFS {
 
     fn log_access(&self, view: &View, access_case: AccessCase, action: Action, prefix: &str) {
         match access_case {
-            AccessCase::AccessOther { source, was_accessed_before: false } => {
+            AccessCase::AccessOther { last_use: LastUse::InRecentRevision, .. } => {
+                /* skip */
+            }
+            AccessCase::AccessOther { source, last_use } => {
                 print!("{}", prefix);
+                if let LastUse::InOlderRevision = last_use {
+                    print!("JUMP: ");
+                }
                 match source {
                     AccessSource::ExternalAccess => {
                         print!("External access: ");
                     }
-                    AccessSource::ForeignOwnerAccess { owner, generation } => {
-                        print!("Foreign owner access by {:?} at generation {}: ", owner, generation);
+                    AccessSource::ForeignOwnerAccess { owner } => {
+                        print!("Foreign owner access by {:?}: ", owner);
                     }
                 }
                 view.consume_action(action);
-            }
-            AccessCase::AccessOther { was_accessed_before: true, .. } => {
-                /* skip */
             }
             AccessCase::AccessClaimed => {
                 /* skip */

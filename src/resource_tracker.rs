@@ -1,5 +1,5 @@
 
-use std::collections::HashSet;
+use std::{collections::{HashMap, HashSet}};
 
 pub type ResourceUserRef = u64;
 
@@ -19,21 +19,43 @@ impl ResourceUserAllocater {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Revision {
+    External,
+    Generation(u64)
+}
+
 pub enum ResourceState {
     OwnedResourceState {
         generation: u64,
         owner: ResourceUserRef,
         sealed: bool, // any foreign access seals the resource, which means a new generation
                       // will be required for further modifications
-        foreign_accessors: HashSet<ResourceUserRef>,
+        revisions_known_to_users: HashMap<ResourceUserRef, Revision>,
     },
     ImportedResourceState {
-        accessors: HashSet<ResourceUserRef>
+        users: HashSet<ResourceUserRef>
     },
 }
 
+impl ResourceState {
+    pub fn revision(&self) -> Revision{
+        match self {
+            Self::ImportedResourceState { .. } => Revision::External,
+            Self::OwnedResourceState { generation, .. } => Revision::Generation(*generation),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LastUse {
+    Never,
+    InOlderRevision,
+    InRecentRevision,
+}
+
 pub enum JustClaimedReason {
-    TransferFrom(ResourceUserRef),
+    TransferFrom { user: ResourceUserRef, last_use_before_transfer: LastUse },
     Reclaim,
     InitialClaim,
 }
@@ -45,12 +67,19 @@ pub enum ClaimCase {
 
 pub enum AccessSource {
     ExternalAccess,
-    ForeignOwnerAccess { owner: ResourceUserRef, generation: u64 },
+    ForeignOwnerAccess { owner: ResourceUserRef },
 }
 
 pub enum AccessCase {
-    AccessOther { source: AccessSource, was_accessed_before: bool },
+    AccessOther { source: AccessSource, last_use: LastUse },
     AccessClaimed, // We access some resource, which is currently claimed by the user
+}
+
+fn convert_hashset_to_hashmap<K: Clone + Eq + std::hash::Hash, V: Clone>(users: &HashSet<K>, v: V) -> HashMap<K, V> {
+    users
+        .into_iter()
+        .map(|u| (u.clone(), v.clone()))
+        .collect()
 }
 
 impl ResourceState {
@@ -59,13 +88,13 @@ impl ResourceState {
             generation: 0,
             owner,
             sealed: false,
-            foreign_accessors: HashSet::new(),
+            revisions_known_to_users: HashMap::new(),
         }
     }
 
     pub fn new_external() -> Self {
         Self::ImportedResourceState {
-            accessors: HashSet::new(),
+            users: HashSet::new(),
         }
     }
 
@@ -73,6 +102,30 @@ impl ResourceState {
         match self {
             Self::ImportedResourceState { .. } => 0,
             Self::OwnedResourceState { generation, .. } => generation + 1,
+        }
+    }
+
+    fn get_last_use(&self, user: &ResourceUserRef) -> LastUse {
+        match self {
+            Self::ImportedResourceState { users } => {
+                if users.contains(&user) {
+                    LastUse::InRecentRevision
+                } else {
+                    LastUse::Never
+                }
+            }
+            Self::OwnedResourceState {
+                revisions_known_to_users,
+                generation: current_generation,
+                ..
+            } => {
+                match revisions_known_to_users.get(user) {
+                    Some(Revision::External) => LastUse::InOlderRevision,
+                    Some(Revision::Generation(generation)) if generation == current_generation => LastUse::InRecentRevision,
+                    Some(Revision::Generation(_)) => LastUse::InOlderRevision,
+                    None => LastUse::Never,
+                }
+            }
         }
     }
 
@@ -85,7 +138,7 @@ impl ResourceState {
                 ..
             } => {
                 match (old_owner == new_owner, sealed) {
-                    (false, _) => Some(JustClaimedReason::TransferFrom(old_owner)),
+                    (false, _) => Some(JustClaimedReason::TransferFrom { user: old_owner, last_use_before_transfer: self.get_last_use(&new_owner) }),
                     (true, true) => Some(JustClaimedReason::Reclaim),
                     (true, false) => None,
                 }
@@ -98,35 +151,55 @@ impl ResourceState {
 
         let new_generation = self.next_generation();
 
-        let new_state = Self::OwnedResourceState {
-            generation: new_generation,
-            owner: new_owner,
-            sealed: false,
-            foreign_accessors: HashSet::new(),
-        };
+        match self {
+            Self::ImportedResourceState { 
+                users
+            } => {
+                let mut revisions_known_to_users = convert_hashset_to_hashmap(users, Revision::External);
+                revisions_known_to_users.insert(new_owner, Revision::Generation(new_generation));
 
-        *self = new_state;
-
+                *self = Self::OwnedResourceState {
+                    generation: new_generation,
+                    owner: new_owner,
+                    sealed: false,
+                    revisions_known_to_users,
+                };
+            }
+            Self::OwnedResourceState {
+                owner,
+                sealed,
+                generation,
+                revisions_known_to_users,
+                ..
+            } => {
+                *sealed = false;
+                *owner = new_owner;
+                *generation = new_generation;
+                revisions_known_to_users.insert(new_owner, Revision::Generation(new_generation));
+            }
+        }
         ClaimCase::JustClaimed { new_generation, reason }
     }
 
     pub fn access(&mut self, user: ResourceUserRef) -> AccessCase {
+        let last_use = self.get_last_use(&user);
+
         match self {
             Self::ImportedResourceState {
-                accessors
+                users
             } => {
-                let was_accessed_before = accessors.insert(user);
+                users.insert(user);
 
                 return AccessCase::AccessOther {
                     source: AccessSource::ExternalAccess,
-                    was_accessed_before
+                    last_use,
                 }
             }
             Self::OwnedResourceState {
                 owner, 
                 generation,
                 sealed,
-                foreign_accessors,
+                revisions_known_to_users
             } => {
                 if *owner == user {
                     return AccessCase::AccessClaimed;
@@ -134,14 +207,13 @@ impl ResourceState {
 
                 *sealed = true;
 
-                let was_accessed_before = foreign_accessors.insert(user);
+                revisions_known_to_users.insert(user, Revision::Generation(*generation));
 
                 return AccessCase::AccessOther {
                     source: AccessSource::ForeignOwnerAccess {
                         owner: *owner,
-                        generation: *generation
                     },
-                    was_accessed_before
+                    last_use,
                 }
             },
         }
