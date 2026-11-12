@@ -194,7 +194,7 @@ where
         + std::fmt::Display + std::hash::Hash + Eq,
 {}
 
-trait InodeAccessHandle {
+trait InodeAccessHandle: Clone {
     type KeyType: Key;
 
     fn fd_access(&self) -> Arc<Mutex<OwnedFd>>;
@@ -282,8 +282,14 @@ struct InodeMappingData<T: InodeAccessHandle> {
 
 struct InodeMapping<T: InodeAccessHandle>(Mutex<InodeMappingData<T>>);
 
-impl<T: InodeAccessHandle> InodeMapping<T> {
+trait ChildKey {
+    fn child_key(&self, lower_id: LowerInodeId) -> Self;
+}
 
+impl<T: InodeAccessHandle> InodeMapping<T>
+where
+    T::KeyType: ChildKey,
+{
     fn key_to_fuse(&self, key: &T::KeyType) -> Option<INodeNo> {
         let mapping = self.0.lock().unwrap();
         return mapping.key_to_fuse.get(key).cloned();
@@ -342,30 +348,15 @@ impl<T: InodeAccessHandle> InodeMapping<T> {
         ));
         new_fuse_ino
     }
-}
 
-trait PassthroughMapping: Send + Sync + 'static {
-    type InodeAccessHandleType: InodeAccessHandle;
-
-    fn get_access_handle(&self, inode: &INodeNo) -> Option<Self::InodeAccessHandleType>;
-    fn resolve_child(&self, parent_handle: &Self::InodeAccessHandleType, filename: &str) -> Result<(INodeNo, stat::FileStat), nix::errno::Errno>;
-}
-
-trait ChildKey {
-    fn child_key(&self, lower_id: LowerInodeId) -> Self;
-}
-
-impl<K: Key + ChildKey + 'static> PassthroughMapping for InodeMapping<SimpleInodeAccessHandle<K>> {
-    type InodeAccessHandleType = SimpleInodeAccessHandle<K>;
-
-    fn get_access_handle(&self, inode: &INodeNo) -> Option<SimpleInodeAccessHandle<K>> {
+    fn get_access_handle(&self, inode: &INodeNo) -> Option<T> {
         let mapping = self.0.lock().unwrap();
         mapping.access_handles.get(inode).cloned()
     }
 
     fn resolve_child(
         &self,
-        parent_handle: &SimpleInodeAccessHandle<K>,
+        parent_handle: &T,
         filename: &str
     ) -> Result<(INodeNo, stat::FileStat), nix::errno::Errno> {
         let stat_result = parent_handle.fstat_child(filename)?;
@@ -498,13 +489,11 @@ impl fmt::Display for Action {
     }
 }
 
-type KeyOf<T> = <<T as PassthroughMapping>::InodeAccessHandleType as InodeAccessHandle>::KeyType;
-
-struct HelloFS<T: PassthroughMapping> {
+struct HelloFS<K: Key> {
     reads_per_thread: Vec<AtomicU64>,
     next_thread_index: AtomicUsize,
 
-    inode_mapping: T,
+    inode_mapping: InodeMapping<SimpleInodeAccessHandle<K>>,
     views: HashMap<ViewId, Arc<View>>,
 
     open_files: OpenFiles,
@@ -542,7 +531,7 @@ impl std::fmt::Display for MyFsKey {
     }
 }
 
-impl HelloFS<InodeMapping<SimpleInodeAccessHandle<MyFsKey>>> {
+impl HelloFS<MyFsKey> {
 
     fn inode_scope(&self, req: &Request, ino: INodeNo) -> INodeScope<SimpleInodeAccessHandle<MyFsKey>> {
         let Some(access_handle) = self.inode_mapping.get_access_handle(&ino)
@@ -856,7 +845,7 @@ impl HelloFS<InodeMapping<SimpleInodeAccessHandle<MyFsKey>>> {
     }
 }
 
-impl Filesystem for HelloFS<InodeMapping<SimpleInodeAccessHandle<MyFsKey>>>
+impl Filesystem for HelloFS<MyFsKey>
 {
     fn lookup(&self, req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
         match self.inode_scope(req, parent) {
