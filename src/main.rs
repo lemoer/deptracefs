@@ -188,27 +188,23 @@ const MAX_STATIC_FUSE_ENTRIES: u64 = 1000;
 
 struct InodeMappingData {
     lower_to_fuse: HashMap<ViewId, HashMap<LowerInodeId, INodeNo>>,
-    access_handles: HashMap<INodeNo, InodeAccessHandle>,
+    access_handles: HashMap<INodeNo, SimpleInodeAccessHandle>,
     next_fuse_ino: u64,
 }
 
 struct InodeMapping(Mutex<InodeMappingData>);
 
-#[derive(Clone)]
-struct InodeAccessHandle {
-    lower_id: LowerInodeId,
-    fd: Arc<Mutex<OwnedFd>>,
-    view_id: ViewId
-}
+trait InodeAccessHandle {
+    fn fd_access(&self) -> Arc<Mutex<OwnedFd>>;
 
-impl InodeAccessHandle {
     fn open_owned_fd(
         &self,
         oflag: OFlag,
         mode: Mode
     ) -> nix::Result<OwnedFd>
     {
-        let fd = self.fd.lock().unwrap();
+        let fd_access = self.fd_access();
+        let fd = fd_access.lock().unwrap();
         let path = format!("/proc/self/fd/{}", fd.as_raw_fd());
 
         let result = nix::fcntl::open(
@@ -231,7 +227,8 @@ impl InodeAccessHandle {
     where
         F: FnOnce(&OwnedFd) -> R,
     {
-        let fd = self.fd.lock().unwrap();
+        let fd_access = self.fd_access();
+        let fd = fd_access.lock().unwrap();
         f(&fd)
     }
 
@@ -244,7 +241,28 @@ impl InodeAccessHandle {
             )
         })
     }
+
+    fn to_be_deprecated(&self) -> SimpleInodeAccessHandle;
 }
+
+impl InodeAccessHandle for SimpleInodeAccessHandle {
+    fn fd_access(&self) -> Arc<Mutex<OwnedFd>> {
+        self.fd.clone()
+    }
+
+    // We choose this, since we want to remove the need for them later...
+    fn to_be_deprecated(&self) -> SimpleInodeAccessHandle {
+        self.clone()
+    }
+}
+
+#[derive(Clone)]
+struct SimpleInodeAccessHandle {
+    lower_id: LowerInodeId,
+    fd: Arc<Mutex<OwnedFd>>,
+    view_id: ViewId
+}
+
 
 impl InodeMapping {
 
@@ -255,7 +273,7 @@ impl InodeMapping {
 
     fn get_or_insert_child(
         &self,
-        parent: &InodeAccessHandle,
+        parent: &SimpleInodeAccessHandle,
         lower_id: &LowerInodeId,
         filename: &str
     ) -> Result<INodeNo, nix::errno::Errno> {
@@ -268,7 +286,7 @@ impl InodeMapping {
 
     fn insert_child(
         &self,
-        parent: &InodeAccessHandle,
+        parent: &SimpleInodeAccessHandle,
         lower_id: &LowerInodeId,
         filename: &str
     ) -> Result<INodeNo, nix::errno::Errno> {
@@ -302,7 +320,7 @@ impl InodeMapping {
             .entry(view_id.clone())
             .or_insert_with(HashMap::new)
             .insert(lower_id.clone(), new_fuse_ino);
-        mapping.access_handles.insert(new_fuse_ino, InodeAccessHandle {
+        mapping.access_handles.insert(new_fuse_ino, SimpleInodeAccessHandle {
             lower_id: lower_id.clone(),
             fd: Arc::new(Mutex::new(fd)),
             view_id: view_id.clone()
@@ -312,17 +330,21 @@ impl InodeMapping {
 }
 
 trait PassthroughMapping: Send + Sync + 'static {
-    fn get_access_handle(&self, inode: &INodeNo) -> Option<InodeAccessHandle>;
-    fn resolve_child(&self, parent_handle: &InodeAccessHandle, filename: &str) -> Result<(INodeNo, stat::FileStat), nix::errno::Errno>;
+    type InodeAccessHandleType: InodeAccessHandle;
+
+    fn get_access_handle(&self, inode: &INodeNo) -> Option<Self::InodeAccessHandleType>;
+    fn resolve_child(&self, parent_handle: &Self::InodeAccessHandleType, filename: &str) -> Result<(INodeNo, stat::FileStat), nix::errno::Errno>;
 }
 
 impl PassthroughMapping for InodeMapping {
-    fn get_access_handle(&self, inode: &INodeNo) -> Option<InodeAccessHandle> {
+    type InodeAccessHandleType = SimpleInodeAccessHandle;
+
+    fn get_access_handle(&self, inode: &INodeNo) -> Option<SimpleInodeAccessHandle> {
         let mapping = self.0.lock().unwrap();
         mapping.access_handles.get(inode).cloned()
     }
 
-    fn resolve_child(&self, parent_handle: &InodeAccessHandle, filename: &str) -> Result<(INodeNo, stat::FileStat), nix::errno::Errno> {
+    fn resolve_child(&self, parent_handle: &SimpleInodeAccessHandle, filename: &str) -> Result<(INodeNo, stat::FileStat), nix::errno::Errno> {
         let stat_result = parent_handle.fstat_child(filename)?;
 
         let lower_id = LowerInodeId::from_stat_result(&stat_result);
@@ -469,13 +491,13 @@ struct HelloFS<T: PassthroughMapping> {
     fuse_gid: nix::unistd::Gid,
 }
 
-enum INodeScope {
+enum INodeScope<T: InodeAccessHandle> {
     NoScope,
-    InsideView(Arc<View>, InodeAccessHandle),
+    InsideView(Arc<View>, T),
 }
 
 impl<T: PassthroughMapping> HelloFS<T> {
-    fn inode_scope(&self, req: &Request, ino: INodeNo) -> INodeScope {
+    fn inode_scope(&self, req: &Request, ino: INodeNo) -> INodeScope<T::InodeAccessHandleType> {
         let Some(access_handle) = self.inode_mapping.get_access_handle(&ino)
         else {
             return INodeScope::NoScope;
@@ -483,7 +505,7 @@ impl<T: PassthroughMapping> HelloFS<T> {
 
         self.assert_same_rights(req, ino);
 
-        match self.resolve_view_id(&access_handle.view_id) {
+        match self.resolve_view_id(&access_handle.to_be_deprecated().view_id) {
             Ok(view) => INodeScope::InsideView(view, access_handle),
             Err(err) => panic!("Bug: {}", err),
         }
@@ -494,7 +516,7 @@ impl<T: PassthroughMapping> HelloFS<T> {
             "Bug: lower id could not be resolved."
         );
 
-        access_handle.lower_id
+        access_handle.to_be_deprecated().lower_id
     }
 
     fn with_ino_state_locked<F, R>(&self, ino: INodeNo, f: F) -> R
@@ -663,7 +685,7 @@ impl<T: PassthroughMapping> HelloFS<T> {
 
     fn resolve_child_inode(
         &self,
-        parent_handle: &InodeAccessHandle,
+        parent_handle: &T::InodeAccessHandleType,
         parent_ino: INodeNo,
         view: &View,
         filename: &str
