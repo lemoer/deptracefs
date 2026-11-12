@@ -186,14 +186,6 @@ fn stat_to_fuser_stat(fuse_ino: &INodeNo, stat: &stat::FileStat) -> FileAttr {
 const LOWER_PATH: &str = "/tmp/lower";
 const MAX_STATIC_FUSE_ENTRIES: u64 = 1000;
 
-struct InodeMappingData {
-    lower_to_fuse: HashMap<ViewId, HashMap<LowerInodeId, INodeNo>>,
-    access_handles: HashMap<INodeNo, SimpleInodeAccessHandle>,
-    next_fuse_ino: u64,
-}
-
-struct InodeMapping(Mutex<InodeMappingData>);
-
 trait InodeAccessHandle {
     fn fd_access(&self) -> Arc<Mutex<OwnedFd>>;
 
@@ -245,6 +237,13 @@ trait InodeAccessHandle {
     fn to_be_deprecated(&self) -> SimpleInodeAccessHandle;
 }
 
+#[derive(Clone)]
+struct SimpleInodeAccessHandle {
+    lower_id: LowerInodeId,
+    fd: Arc<Mutex<OwnedFd>>,
+    view_id: ViewId
+}
+
 impl InodeAccessHandle for SimpleInodeAccessHandle {
     fn fd_access(&self) -> Arc<Mutex<OwnedFd>> {
         self.fd.clone()
@@ -256,13 +255,13 @@ impl InodeAccessHandle for SimpleInodeAccessHandle {
     }
 }
 
-#[derive(Clone)]
-struct SimpleInodeAccessHandle {
-    lower_id: LowerInodeId,
-    fd: Arc<Mutex<OwnedFd>>,
-    view_id: ViewId
+struct InodeMappingData {
+    lower_to_fuse: HashMap<ViewId, HashMap<LowerInodeId, INodeNo>>,
+    access_handles: HashMap<INodeNo, SimpleInodeAccessHandle>,
+    next_fuse_ino: u64,
 }
 
+struct InodeMapping(Mutex<InodeMappingData>);
 
 impl InodeMapping {
 
