@@ -247,29 +247,6 @@ impl InodeAccessHandle {
 }
 
 impl InodeMapping {
-    fn get_access_handle(&self, inode: &INodeNo) -> Option<InodeAccessHandle> {
-        let mapping = self.0.lock().unwrap();
-        mapping.access_handles.get(inode).cloned()
-    }
-
-    fn resolve_child(&self, parent_handle: &InodeAccessHandle, filename: &str) -> Result<(INodeNo, stat::FileStat), nix::errno::Errno> {
-        let stat_result = parent_handle.fstat_child(filename)?;
-
-        let lower_id = LowerInodeId::from_stat_result(&stat_result);
-
-        let maybe_ino
-            = self.get_or_insert_child(
-                &parent_handle,
-                &lower_id,
-                &filename
-            );
-        let Ok(ino) = maybe_ino else {
-            // TODO: is this the correct error to return when we fail to get or insert the child?
-            return Err(nix::errno::Errno::ENOENT);
-        };
-
-        Ok((ino, stat_result))
-    }
 
     fn lower_to_fuse(&self, view_id: &ViewId, lower_id: &LowerInodeId) -> Option<INodeNo> {
         let mapping = self.0.lock().unwrap();
@@ -332,6 +309,38 @@ impl InodeMapping {
         });
         new_fuse_ino
     }
+}
+
+trait PassthroughMapping: Send + Sync + 'static {
+    fn get_access_handle(&self, inode: &INodeNo) -> Option<InodeAccessHandle>;
+    fn resolve_child(&self, parent_handle: &InodeAccessHandle, filename: &str) -> Result<(INodeNo, stat::FileStat), nix::errno::Errno>;
+}
+
+impl PassthroughMapping for InodeMapping {
+    fn get_access_handle(&self, inode: &INodeNo) -> Option<InodeAccessHandle> {
+        let mapping = self.0.lock().unwrap();
+        mapping.access_handles.get(inode).cloned()
+    }
+
+    fn resolve_child(&self, parent_handle: &InodeAccessHandle, filename: &str) -> Result<(INodeNo, stat::FileStat), nix::errno::Errno> {
+        let stat_result = parent_handle.fstat_child(filename)?;
+
+        let lower_id = LowerInodeId::from_stat_result(&stat_result);
+
+        let maybe_ino
+            = self.get_or_insert_child(
+                &parent_handle,
+                &lower_id,
+                &filename
+            );
+        let Ok(ino) = maybe_ino else {
+            // TODO: is this the correct error to return when we fail to get or insert the child?
+            return Err(nix::errno::Errno::ENOENT);
+        };
+
+        Ok((ino, stat_result))
+    }
+
 }
 
 struct OpenFiles {
@@ -444,11 +453,11 @@ impl fmt::Display for Action {
     }
 }
 
-struct HelloFS {
+struct HelloFS<T: PassthroughMapping> {
     reads_per_thread: Vec<AtomicU64>,
     next_thread_index: AtomicUsize,
 
-    inode_mapping: InodeMapping,
+    inode_mapping: T,
     views: HashMap<String, Arc<View>>,
 
     open_files: OpenFiles,
@@ -465,7 +474,7 @@ enum INodeScope {
     InsideView(Arc<View>, InodeAccessHandle),
 }
 
-impl HelloFS {
+impl<T: PassthroughMapping> HelloFS<T> {
     fn inode_scope(&self, req: &Request, ino: INodeNo) -> INodeScope {
         let Some(access_handle) = self.inode_mapping.get_access_handle(&ino)
         else {
@@ -778,7 +787,7 @@ impl HelloFS {
     }
 }
 
-impl Filesystem for HelloFS {
+impl<T: PassthroughMapping> Filesystem for HelloFS<T> {
     fn lookup(&self, req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
         match self.inode_scope(req, parent) {
             INodeScope::NoScope => {
@@ -895,29 +904,11 @@ impl Filesystem for HelloFS {
             }
         };
 
-        let stat = match nix::sys::stat::fstat(&fd) {
-            Ok(stat) => stat,
+        let (fuse_ino, stat) = match self.inode_mapping.resolve_child(&parent_handle, name.to_str().unwrap()) {
+            Ok(res) => res,
             Err(e) => {
-                println!("create: Failed to fstat new file: {}", e);
+                println!("create: Failed to resolve just created child: {}", e);
                 reply.error(Errno::from_i32(e as i32));
-                return;
-            }
-        };
-
-        let lower_id = LowerInodeId::from_stat_result(&stat);
-
-        let maybe_fuse_ino
-            = self.inode_mapping.insert_child(
-                &parent_handle,
-                &lower_id,
-                name.to_str().unwrap()
-            );
-        
-        let fuse_ino = match maybe_fuse_ino {
-            Ok(fuse_ino) => fuse_ino,
-            Err(_) => {
-                println!("create: Failed to generate fuse inode for new file: {}", name.to_str().unwrap());
-                reply.error(Errno::ENOENT);
                 return;
             }
         };
