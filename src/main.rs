@@ -247,9 +247,28 @@ impl InodeAccessHandle {
 }
 
 impl InodeMapping {
-    fn get_access_handle(&self, fuse_ino: &INodeNo) -> Option<InodeAccessHandle> {
+    fn get_access_handle(&self, inode: &INodeNo) -> Option<InodeAccessHandle> {
         let mapping = self.0.lock().unwrap();
-        mapping.access_handles.get(fuse_ino).cloned()
+        mapping.access_handles.get(inode).cloned()
+    }
+
+    fn resolve_child(&self, parent_handle: &InodeAccessHandle, filename: &str) -> Result<(INodeNo, stat::FileStat), nix::errno::Errno> {
+        let stat_result = parent_handle.fstat_child(filename)?;
+
+        let lower_id = LowerInodeId::from_stat_result(&stat_result);
+
+        let maybe_ino
+            = self.get_or_insert_child(
+                &parent_handle,
+                &lower_id,
+                &filename
+            );
+        let Ok(ino) = maybe_ino else {
+            // TODO: is this the correct error to return when we fail to get or insert the child?
+            return Err(nix::errno::Errno::ENOENT);
+        };
+
+        Ok((ino, stat_result))
     }
 
     fn lower_to_fuse(&self, view_id: &ViewId, lower_id: &LowerInodeId) -> Option<INodeNo> {
@@ -640,14 +659,14 @@ impl HelloFS {
         view: &View,
         filename: &str
     ) -> Result<(INodeNo, stat::FileStat), String> {
-        let maybe_stat_result
-            = parent_handle.fstat_child(filename);
+        let resolve_result = self.inode_mapping.resolve_child(parent_handle, filename);
+
         let location = FileLocation {
             parent: parent_ino,
             name: filename.to_string(),
         };
 
-        let Ok(stat_result) = maybe_stat_result else {
+        let Ok((fuse_ino, stat_result)) = resolve_result else {
             self.new_action(
                 view,
                 Action::Lookup {
@@ -655,20 +674,7 @@ impl HelloFS {
                     result: Err(())
                 }
             );
-            return Err(format!("Failed to stat entry: {}", filename));
-        };
-
-        let lower_id = LowerInodeId::from_stat_result(&stat_result);
-
-        let maybe_ino
-            = self.inode_mapping.get_or_insert_child(
-                &parent_handle,
-                &lower_id,
-                &filename
-            );
-
-        let Ok(fuse_ino) = maybe_ino else {
-            return Err(format!("Failed to generate fuse inode for entry: {}", filename));
+            return Err(format!("Failed to resolve entry: {}", filename));
         };
 
         self.new_action(
