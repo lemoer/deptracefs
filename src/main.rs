@@ -49,7 +49,6 @@ use nix::unistd::Uid;
 use nix::unistd::fchownat;
 use nix::unistd::ftruncate;
 
-use crate::INodeScope::InsideView;
 use crate::common::args::CommonArgs;
 
 use crate::resource_tracker::AccessCase;
@@ -349,6 +348,10 @@ trait PassthroughMapping: Send + Sync + 'static {
 
     fn get_access_handle(&self, inode: &INodeNo) -> Option<Self::InodeAccessHandleType>;
     fn resolve_child(&self, parent_handle: &Self::InodeAccessHandleType, filename: &str) -> Result<(INodeNo, stat::FileStat), nix::errno::Errno>;
+
+    fn log_action(&self, action_handle: &Self::InodeAccessHandleType, action: Action);
+
+    fn to_be_deprecated(&self) -> HashMap<ViewId, Arc<View>>;
 }
 
 trait ChildKey {
@@ -386,6 +389,198 @@ impl<K: Key + ChildKey + 'static> PassthroughMapping for InodeMapping<SimpleInod
         Ok((ino, stat_result))
     }
 
+    // TODO: get rid of...
+    fn log_action(&self, _: &Self::InodeAccessHandleType, _: Action) {}
+
+    fn to_be_deprecated(&self) -> HashMap<ViewId, Arc<View>> {
+        HashMap::new()
+    }
+}
+
+struct ViewMapper {
+    inode_mapping: InodeMapping<SimpleInodeAccessHandle<MyFsKey>>,
+    views: HashMap<ViewId, Arc<View>>,
+
+    ino_tracker: Mutex<HashMap<LowerInodeId, ResourceState>>,
+    lookup_tracker: Mutex<HashMap<LowerLookup, ResourceState>>,
+}
+
+impl PassthroughMapping for ViewMapper {
+    type InodeAccessHandleType = SimpleInodeAccessHandle<MyFsKey>;
+
+    fn get_access_handle(&self, inode: &INodeNo) -> Option<Self::InodeAccessHandleType> {
+        self.inode_mapping.get_access_handle(inode)
+    }
+
+    fn resolve_child(
+        &self,
+        parent_handle: &Self::InodeAccessHandleType,
+        filename: &str
+    ) -> Result<(INodeNo, stat::FileStat), nix::errno::Errno> {
+        self.inode_mapping.resolve_child(parent_handle, filename)
+    }
+
+    fn log_action(&self, action_handle: &Self::InodeAccessHandleType, action: Action) {
+        let Some(view) = self.views.get(&action_handle.get_key().view_id) else {
+            panic!("View not found for action handle");
+        };
+
+        match action {
+            Action::Read { file: ino }
+            | Action::DirListing { dir: ino } => {
+                let access_case = self.with_ino_state_locked(ino, |state| {
+                    state.access(view.resource_user)
+                });
+
+                self.log_access(view, access_case, action, "INO: ");
+
+            }
+            Action::Write { file: ino } 
+            | Action::SetAttributes { file: ino } => {
+                let claim_case = self.with_ino_state_locked(ino, |state| {
+                    state.claim(view.resource_user)
+                });
+
+                self.log_claim(view, claim_case, action, "INO: ");
+            }
+            Action::Lookup {
+                ref location,
+                result: _
+            } | Action::Unlink {
+                ref location,
+                result: Err(_)
+            } => {
+                let access_case = self.with_lookup_state_locked(location, |state| {
+                    state.access(view.resource_user)
+                });
+
+                self.log_access(view, access_case, action, "LKP: ");
+            }
+            Action::Create { 
+                ref location,
+                result: Ok(ino)
+            } => {
+                let lookup_claim_case = self.with_lookup_state_locked(location, |state| {
+                    state.claim(view.resource_user)
+                });
+
+                self.log_claim(view, lookup_claim_case, action.clone(), "LKP: ");
+
+                let ino_claim_case = self.with_ino_state_locked(ino, |state| {
+                    state.claim(view.resource_user)
+                });
+
+                self.log_claim(view, ino_claim_case, action, "INO: ");
+            }
+            Action::Unlink {
+                ref location,
+                result: Ok(())
+            } => {
+                let claim_result = self.with_lookup_state_locked(location, |state| {
+                    state.claim(view.resource_user)
+                });
+
+                self.log_claim(view, claim_result, action, "LKP: ");
+            }
+            _ => {
+                return;
+            }
+        };
+    }
+
+    fn to_be_deprecated(&self) -> HashMap<ViewId, Arc<View>> {
+        self.views.clone()
+    }
+}
+
+impl ViewMapper {
+    fn resolve_lower_id_or_panic(&self, ino: INodeNo) -> LowerInodeId {
+        let access_handle = self.inode_mapping.get_access_handle(&ino).expect(
+            "Bug: lower id could not be resolved."
+        );
+
+        access_handle.get_key().lower_id
+    }
+
+    fn with_ino_state_locked<F, R>(&self, ino: INodeNo, f: F) -> R
+    where F: FnOnce(&mut ResourceState) -> R {
+        let lower_id = self.resolve_lower_id_or_panic(ino);
+
+        let mut guard = self.ino_tracker.lock().unwrap();
+
+        let resource_state = guard
+            .entry(lower_id)
+            .or_insert_with(|| ResourceState::new_external()); // if this file existed before, we must not have seen it before.
+
+        f(resource_state)
+    }
+
+    fn with_lookup_state_locked<F, R>(&self, location: &FileLocation, f: F) -> R
+    where F: FnOnce(&mut ResourceState) -> R {
+        let parent_lower_id = self.resolve_lower_id_or_panic(location.parent);
+        let lower_lookup = LowerLookup {
+            parent: parent_lower_id,
+            name: location.name.clone(),
+        };
+
+        let mut guard = self.lookup_tracker.lock().unwrap();
+
+        let resource_state = guard
+            .entry(lower_lookup)
+            .or_insert_with(|| ResourceState::new_external());
+
+        f(resource_state)
+    }
+
+    fn log_claim(&self, view: &View, claim_case: ClaimCase, action: Action, prefix: &str) {
+        match claim_case {
+            ClaimCase::AlreadyClaimed => { /* skip */ }
+            ClaimCase::JustClaimed { reason, .. } => {
+                print!("{}", prefix);
+                match reason {
+                    JustClaimedReason::TransferFrom { user, last_use_before_transfer } => {
+                        if let LastUse::InOlderRevision = last_use_before_transfer {
+                            print!("JUMP: ");
+                        }
+                        print!("Claimed after transfer from user {:?} with last use {:?}: ", user, last_use_before_transfer);
+                    }
+                    JustClaimedReason::Reclaim => {
+                        print!("Reclaimed after read by other users: ");
+                    }
+                    JustClaimedReason::InitialClaim => {
+                        print!("Initial claim: ");
+                    }
+                }
+                view.consume_action(action);
+            }
+        }
+    }
+
+    fn log_access(&self, view: &View, access_case: AccessCase, action: Action, prefix: &str) {
+        match access_case {
+            AccessCase::AccessOther { last_use: LastUse::InRecentRevision, .. } => {
+                /* skip */
+            }
+            AccessCase::AccessOther { source, last_use } => {
+                print!("{}", prefix);
+                if let LastUse::InOlderRevision = last_use {
+                    print!("JUMP: ");
+                }
+                match source {
+                    AccessSource::ExternalAccess => {
+                        print!("External access: ");
+                    }
+                    AccessSource::ForeignOwnerAccess { owner } => {
+                        print!("Foreign owner access by {:?}: ", owner);
+                    }
+                }
+                view.consume_action(action);
+            }
+            AccessCase::AccessClaimed => {
+                /* skip */
+            }
+        }
+    }
 }
 
 struct OpenFiles {
@@ -498,27 +693,16 @@ impl fmt::Display for Action {
     }
 }
 
-type KeyOf<T> = <<T as PassthroughMapping>::InodeAccessHandleType as InodeAccessHandle>::KeyType;
-
 struct HelloFS<T: PassthroughMapping> {
     reads_per_thread: Vec<AtomicU64>,
     next_thread_index: AtomicUsize,
 
     inode_mapping: T,
-    views: HashMap<ViewId, Arc<View>>,
 
     open_files: OpenFiles,
 
-    ino_tracker: Mutex<HashMap<LowerInodeId, ResourceState>>,
-    lookup_tracker: Mutex<HashMap<LowerLookup, ResourceState>>,
-
     fuse_uid: nix::unistd::Uid,
     fuse_gid: nix::unistd::Gid,
-}
-
-enum INodeScope<T: InodeAccessHandle> {
-    NoScope,
-    InsideView(Arc<View>, T),
 }
 
 #[derive(Hash, Eq, PartialEq, Clone, Debug)]
@@ -542,182 +726,7 @@ impl std::fmt::Display for MyFsKey {
     }
 }
 
-impl HelloFS<InodeMapping<SimpleInodeAccessHandle<MyFsKey>>> {
-
-    fn inode_scope(&self, req: &Request, ino: INodeNo) -> INodeScope<SimpleInodeAccessHandle<MyFsKey>> {
-        let Some(access_handle) = self.inode_mapping.get_access_handle(&ino)
-        else {
-            return INodeScope::NoScope;
-        };
-
-        self.assert_same_rights(req, ino);
-
-        match self.resolve_view_id(&access_handle.get_key().view_id) {
-            Ok(view) => INodeScope::InsideView(view, access_handle),
-            Err(err) => panic!("Bug: {}", err),
-        }
-    }
-
-    fn resolve_lower_id_or_panic(&self, ino: INodeNo) -> LowerInodeId {
-        let access_handle = self.inode_mapping.get_access_handle(&ino).expect(
-            "Bug: lower id could not be resolved."
-        );
-
-        access_handle.get_key().lower_id
-    }
-
-    fn with_ino_state_locked<F, R>(&self, ino: INodeNo, f: F) -> R
-    where F: FnOnce(&mut ResourceState) -> R {
-        let lower_id = self.resolve_lower_id_or_panic(ino);
-
-        let mut guard = self.ino_tracker.lock().unwrap();
-
-        let resource_state = guard
-            .entry(lower_id)
-            .or_insert_with(|| ResourceState::new_external()); // if this file existed before, we must not have seen it before.
-
-        f(resource_state)
-    }
-
-    fn with_lookup_state_locked<F, R>(&self, location: &FileLocation, f: F) -> R
-    where F: FnOnce(&mut ResourceState) -> R {
-        let parent_lower_id = self.resolve_lower_id_or_panic(location.parent);
-        let lower_lookup = LowerLookup {
-            parent: parent_lower_id,
-            name: location.name.clone(),
-        };
-
-        let mut guard = self.lookup_tracker.lock().unwrap();
-
-        let resource_state = guard
-            .entry(lower_lookup)
-            .or_insert_with(|| ResourceState::new_external());
-
-        f(resource_state)
-    }
-
-    fn log_claim(&self, view: &View, claim_case: ClaimCase, action: Action, prefix: &str) {
-        match claim_case {
-            ClaimCase::AlreadyClaimed => { /* skip */ }
-            ClaimCase::JustClaimed { reason, .. } => {
-                print!("{}", prefix);
-                match reason {
-                    JustClaimedReason::TransferFrom { user, last_use_before_transfer } => {
-                        if let LastUse::InOlderRevision = last_use_before_transfer {
-                            print!("JUMP: ");
-                        }
-                        print!("Claimed after transfer from user {:?} with last use {:?}: ", user, last_use_before_transfer);
-                    }
-                    JustClaimedReason::Reclaim => {
-                        print!("Reclaimed after read by other users: ");
-                    }
-                    JustClaimedReason::InitialClaim => {
-                        print!("Initial claim: ");
-                    }
-                }
-                view.consume_action(action);
-            }
-        }
-    }
-
-    fn log_access(&self, view: &View, access_case: AccessCase, action: Action, prefix: &str) {
-        match access_case {
-            AccessCase::AccessOther { last_use: LastUse::InRecentRevision, .. } => {
-                /* skip */
-            }
-            AccessCase::AccessOther { source, last_use } => {
-                print!("{}", prefix);
-                if let LastUse::InOlderRevision = last_use {
-                    print!("JUMP: ");
-                }
-                match source {
-                    AccessSource::ExternalAccess => {
-                        print!("External access: ");
-                    }
-                    AccessSource::ForeignOwnerAccess { owner } => {
-                        print!("Foreign owner access by {:?}: ", owner);
-                    }
-                }
-                view.consume_action(action);
-            }
-            AccessCase::AccessClaimed => {
-                /* skip */
-            }
-        }
-    }
-
-    fn new_action(&self, view: &View, action: Action) {
-        match action {
-            Action::Read { file: ino }
-            | Action::DirListing { dir: ino } => {
-                let access_case = self.with_ino_state_locked(ino, |state| {
-                    state.access(view.resource_user)
-                });
-
-                self.log_access(view, access_case, action, "INO: ");
-
-            }
-            Action::Write { file: ino } 
-            | Action::SetAttributes { file: ino } => {
-                let claim_case = self.with_ino_state_locked(ino, |state| {
-                    state.claim(view.resource_user)
-                });
-
-                self.log_claim(view, claim_case, action, "INO: ");
-            }
-            Action::Lookup {
-                ref location,
-                result: _
-            } | Action::Unlink {
-                ref location,
-                result: Err(_)
-            } => {
-                let access_case = self.with_lookup_state_locked(location, |state| {
-                    state.access(view.resource_user)
-                });
-
-                self.log_access(view, access_case, action, "LKP: ");
-            }
-            Action::Create { 
-                ref location,
-                result: Ok(ino)
-            } => {
-                let lookup_claim_case = self.with_lookup_state_locked(location, |state| {
-                    state.claim(view.resource_user)
-                });
-
-                self.log_claim(view, lookup_claim_case, action.clone(), "LKP: ");
-
-                let ino_claim_case = self.with_ino_state_locked(ino, |state| {
-                    state.claim(view.resource_user)
-                });
-
-                self.log_claim(view, ino_claim_case, action, "INO: ");
-            }
-            Action::Unlink {
-                ref location,
-                result: Ok(())
-            } => {
-                let claim_result = self.with_lookup_state_locked(location, |state| {
-                    state.claim(view.resource_user)
-                });
-
-                self.log_claim(view, claim_result, action, "LKP: ");
-            }
-            _ => {
-                return;
-            }
-        };
-    }
-
-    fn resolve_view_id(&self, view_id: &ViewId) -> Result<Arc<View>, String> {
-        let maybe_view = self.views.get(view_id);
-        let Some(view) = maybe_view else {
-            return Err(format!("Failed to resolve view {}.", view_id));
-        };
-
-        Ok(view.clone())
-    }
+impl<T: PassthroughMapping> HelloFS<T> {
 
     fn stats_content(&self) -> String {
         let mut content = String::new();
@@ -732,9 +741,8 @@ impl HelloFS<InodeMapping<SimpleInodeAccessHandle<MyFsKey>>> {
 
     fn resolve_child_inode(
         &self,
-        parent_handle: &SimpleInodeAccessHandle<MyFsKey>,
+        parent_handle: &T::InodeAccessHandleType,
         parent_ino: INodeNo,
-        view: &View,
         filename: &str
     ) -> Result<(INodeNo, stat::FileStat), String> {
         let resolve_result = self.inode_mapping.resolve_child(parent_handle, filename);
@@ -745,8 +753,8 @@ impl HelloFS<InodeMapping<SimpleInodeAccessHandle<MyFsKey>>> {
         };
 
         let Ok((fuse_ino, stat_result)) = resolve_result else {
-            self.new_action(
-                view,
+            self.inode_mapping.log_action(
+                parent_handle,
                 Action::Lookup {
                     location,
                     result: Err(())
@@ -755,8 +763,8 @@ impl HelloFS<InodeMapping<SimpleInodeAccessHandle<MyFsKey>>> {
             return Err(format!("Failed to resolve entry: {}", filename));
         };
 
-        self.new_action(
-            view,
+        self.inode_mapping.log_action(
+            parent_handle,
             Action::Lookup {
                 location,
                 result: Ok(fuse_ino)
@@ -768,13 +776,15 @@ impl HelloFS<InodeMapping<SimpleInodeAccessHandle<MyFsKey>>> {
 
     fn readdir_view(
         &self,
-        view: Arc<View>,
-        _req: &Request,
+        access_handle: T::InodeAccessHandleType,
+        req: &Request,
         ino: INodeNo,
         _fh: FileHandle,
         offset: u64,
         mut reply: ReplyDirectory,
     ) {
+        self.assert_same_rights(req, ino);
+
         let mut offset_of_next_entry = offset + 1;
 
         if offset < 2 {
@@ -791,18 +801,11 @@ impl HelloFS<InodeMapping<SimpleInodeAccessHandle<MyFsKey>>> {
             }
         }
 
-        let Some(access_handle) = self.inode_mapping.get_access_handle(&ino)
-        else {
-            println!("readdir: Inode {} not found in mapping.", ino.0);
-            reply.error(Errno::ENOENT);
-            return;
-        };
-
         let maybe_fd = access_handle.open_owned_fd(
             OFlag::O_DIRECTORY, Mode::empty()
         );
 
-        self.new_action(view.as_ref(), Action::DirListing { dir: ino });
+        self.inode_mapping.log_action(&access_handle, Action::DirListing { dir: ino });
 
         let dir_fd1 = match maybe_fd {
             Ok(fd) => fd,
@@ -829,7 +832,6 @@ impl HelloFS<InodeMapping<SimpleInodeAccessHandle<MyFsKey>>> {
                 = self.resolve_child_inode(
                     &access_handle,
                     ino,
-                    &view,
                     &filename
             ).expect("Failed to resolve child inode.");
 
@@ -854,13 +856,25 @@ impl HelloFS<InodeMapping<SimpleInodeAccessHandle<MyFsKey>>> {
         assert!(self.fuse_gid == nix::unistd::Gid::from_raw(gid),
             "process with gid {} tried to access inode {}, but we run with group {}", gid, ino.0, self.fuse_gid);
     }
+
+    fn assert_same_rights_no_ino(&self, req: &Request) {
+        let uid = req.uid();
+        let gid = req.gid();
+
+        assert!(self.fuse_uid == nix::unistd::Uid::from_raw(uid),
+            "process with user {} tried to access, but we run with user {}", uid, self.fuse_uid);
+        assert!(self.fuse_gid == nix::unistd::Gid::from_raw(gid),
+            "process with gid {} tried to access, but we run with group {}", gid, self.fuse_gid);
+    }
 }
 
-impl Filesystem for HelloFS<InodeMapping<SimpleInodeAccessHandle<MyFsKey>>>
+impl<T: PassthroughMapping> Filesystem for HelloFS<T>
 {
     fn lookup(&self, req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
-        match self.inode_scope(req, parent) {
-            INodeScope::NoScope => {
+        self.assert_same_rights(req, parent);
+
+        match self.inode_mapping.get_access_handle(&parent) {
+            None => {
                 if u64::from(parent) == 1 && name.to_str() == Some("hello.txt") {
                     reply.entry(&TTL, &HELLO_TXT_ATTR, fuser::Generation(0));
                     return;
@@ -874,7 +888,8 @@ impl Filesystem for HelloFS<InodeMapping<SimpleInodeAccessHandle<MyFsKey>>>
                 }
 
                 if u64::from(parent) == 1 {
-                    for (view_name, view) in &self.views {
+                    let cloned_views = self.inode_mapping.to_be_deprecated();
+                    for (view_name, view) in &cloned_views {
                         if view_name != name.to_str().unwrap() {
                             continue;
                         }
@@ -904,14 +919,13 @@ impl Filesystem for HelloFS<InodeMapping<SimpleInodeAccessHandle<MyFsKey>>>
                 reply.error(Errno::ENOENT);
                 return;
             }
-            InsideView(parent_view, parent_handle) => {
+            Some(parent_handle) => {
                 let filename_lossy = name.to_string_lossy();
 
                 let Ok((fuse_ino, stat_result)) 
                     = self.resolve_child_inode(
                         &parent_handle,
                         parent,
-                        &parent_view,
                         &filename_lossy
                     )
                 else {
@@ -936,8 +950,10 @@ impl Filesystem for HelloFS<InodeMapping<SimpleInodeAccessHandle<MyFsKey>>>
         flags: i32,
         reply: fuser::ReplyCreate,
     ) {
-        let InsideView(view, parent_handle)
-            = self.inode_scope(req, parent)
+        self.assert_same_rights_no_ino(req);
+
+        let Some(parent_handle)
+            = self.inode_mapping.get_access_handle(&parent)
         else {
             println!("create: Inode {} is not inside a view.", parent.0);
             reply.error(Errno::EPERM);
@@ -965,7 +981,7 @@ impl Filesystem for HelloFS<InodeMapping<SimpleInodeAccessHandle<MyFsKey>>>
         let fd = match openat_result {
             Ok(fd) => fd,
             Err(e) => {
-                self.new_action(&view, Action::Create {
+                self.inode_mapping.log_action(&parent_handle, Action::Create {
                     location,
                     result: Err(e as i32)
                 });
@@ -985,8 +1001,8 @@ impl Filesystem for HelloFS<InodeMapping<SimpleInodeAccessHandle<MyFsKey>>>
 
         let fh = self.open_files.insert(fd);
 
-        self.new_action(
-            &view,
+        self.inode_mapping.log_action(
+            &parent_handle,
             Action::Create {
                 location,
                 result: Ok(fuse_ino)
@@ -1058,7 +1074,9 @@ impl Filesystem for HelloFS<InodeMapping<SimpleInodeAccessHandle<MyFsKey>>>
         reply: ReplyAttr,
     )
     {
-        let InsideView(view, access_handle) = self.inode_scope(req, ino) else {
+        self.assert_same_rights(req, ino);
+
+        let Some(access_handle) = self.inode_mapping.get_access_handle(&ino) else {
             println!("setattr: Inode {} is not inside a view.", ino.0);
             reply.error(Errno::EPERM);
             return;
@@ -1105,8 +1123,8 @@ impl Filesystem for HelloFS<InodeMapping<SimpleInodeAccessHandle<MyFsKey>>>
                 return;
             }
 
-            self.new_action(
-                &view,
+            self.inode_mapping.log_action(
+                &access_handle,
                 Action::SetAttributes { file: ino }
             );
         }
@@ -1129,8 +1147,8 @@ impl Filesystem for HelloFS<InodeMapping<SimpleInodeAccessHandle<MyFsKey>>>
                 return;
             }
 
-            self.new_action(
-                &view,
+            self.inode_mapping.log_action(
+                &access_handle,
                 Action::SetAttributes { file: ino }
             );
         }
@@ -1149,8 +1167,8 @@ impl Filesystem for HelloFS<InodeMapping<SimpleInodeAccessHandle<MyFsKey>>>
                 return;
             }
 
-            self.new_action(
-                &view,
+            self.inode_mapping.log_action(
+                &access_handle,
                 Action::SetAttributes { file: ino }
             );
         }
@@ -1186,8 +1204,8 @@ impl Filesystem for HelloFS<InodeMapping<SimpleInodeAccessHandle<MyFsKey>>>
                 return;
             }
 
-            self.new_action(
-                &view,
+            self.inode_mapping.log_action(
+                &access_handle,
                 Action::SetAttributes { file: ino }
             );
         }
@@ -1213,8 +1231,10 @@ impl Filesystem for HelloFS<InodeMapping<SimpleInodeAccessHandle<MyFsKey>>>
         flags: OpenFlags,
         reply: fuser::ReplyOpen,
     ) {
-        let InsideView(view, access_handle)
-            = self.inode_scope(req, ino)
+        self.assert_same_rights(req, ino);
+
+        let Some(access_handle)
+            = self.inode_mapping.get_access_handle(&ino)
         else {
             println!("open: Inode {} is not inside a view.", ino.0);
             reply.opened(FileHandle(0), FopenFlags::FOPEN_DIRECT_IO);
@@ -1264,8 +1284,10 @@ impl Filesystem for HelloFS<InodeMapping<SimpleInodeAccessHandle<MyFsKey>>>
         _lock_owner: Option<LockOwner>,
         reply: ReplyData,
     ) {
-        match self.inode_scope(req, ino) {
-            INodeScope::NoScope => {
+        self.assert_same_rights(req, ino);
+
+        match self.inode_mapping.get_access_handle(&ino) {
+            None => {
                 println!("read: Inode {} is not inside a view.", ino.0);
                 let thread_idx = THREAD_INDEX.with(|idx| match idx.get() {
                     Some(i) => i,
@@ -1292,7 +1314,7 @@ impl Filesystem for HelloFS<InodeMapping<SimpleInodeAccessHandle<MyFsKey>>>
                     panic!("read: Inode {} is not handled in NoScope.", ino.0);
                 }
             },
-            INodeScope::InsideView(view, _) => {
+            Some(access_handle) => {
                 let maybe_fd = self.open_files.get(fh);
 
                 let Some(fd) = maybe_fd else {
@@ -1301,7 +1323,7 @@ impl Filesystem for HelloFS<InodeMapping<SimpleInodeAccessHandle<MyFsKey>>>
                     return;
                 };
 
-                self.new_action(&view, Action::Read { file: ino });
+                self.inode_mapping.log_action(&access_handle, Action::Read { file: ino });
 
                 // read the data into a buffer and return it
                 let mut buf = vec![0u8; size as usize];
@@ -1332,7 +1354,9 @@ impl Filesystem for HelloFS<InodeMapping<SimpleInodeAccessHandle<MyFsKey>>>
         _lock_owner: Option<LockOwner>,
         reply: fuser::ReplyWrite,
     ) {
-        let InsideView(view, _) = self.inode_scope(req, _ino) else {
+        self.assert_same_rights(req, _ino);
+
+        let Some(access_handle) = self.inode_mapping.get_access_handle(&_ino) else {
             // Static files are read-only, so we don't allow writes to them
             reply.error(Errno::EPERM);
             return;
@@ -1354,7 +1378,7 @@ impl Filesystem for HelloFS<InodeMapping<SimpleInodeAccessHandle<MyFsKey>>>
             Ok(n) => {
                 reply.written(n as u32);
 
-                self.new_action(&view, Action::Write { file: _ino });
+                self.inode_mapping.log_action(&access_handle, Action::Write { file: _ino });
             }
             Err(e) => {
                 println!("write: Failed to pwrite: {}", e);
@@ -1371,8 +1395,8 @@ impl Filesystem for HelloFS<InodeMapping<SimpleInodeAccessHandle<MyFsKey>>>
         offset: u64,
         mut reply: ReplyDirectory,
     ) {
-        if let InsideView(view, _) = self.inode_scope(req, ino){
-            return self.readdir_view(view, req, ino, _fh, offset, reply);
+        if let Some(access_handle) = self.inode_mapping.get_access_handle(&ino){
+            return self.readdir_view(access_handle, req, ino, _fh, offset, reply);
         }
 
         let mut entries = vec![
@@ -1382,7 +1406,8 @@ impl Filesystem for HelloFS<InodeMapping<SimpleInodeAccessHandle<MyFsKey>>>
             (3, FileType::RegularFile, "stats-per-thread"),
         ];
 
-        for entry in &self.views {
+        let cloned_views = self.inode_mapping.to_be_deprecated();
+        for entry in &cloned_views {
             entries.push((entry.1.main_ino.0, FileType::Directory, entry.0.as_str()));
         }
 
@@ -1402,8 +1427,10 @@ impl Filesystem for HelloFS<InodeMapping<SimpleInodeAccessHandle<MyFsKey>>>
         name: &OsStr,
         reply: ReplyEmpty,
     ) {
-        let InsideView(view, parent_access_handle) =
-            self.inode_scope(req, parent)
+        self.assert_same_rights(req, parent);
+
+        let Some(parent_access_handle) =
+            self.inode_mapping.get_access_handle(&parent)
         else {
             // outside of views, we do not support unlink.
             reply.error(Errno::ENOTSUP);
@@ -1425,8 +1452,8 @@ impl Filesystem for HelloFS<InodeMapping<SimpleInodeAccessHandle<MyFsKey>>>
 
         match result {
             Ok(()) => {
-                self.new_action(
-                    &view,
+                self.inode_mapping.log_action(
+                    &parent_access_handle,
                     Action::Unlink {
                         location,
                         result: Ok(())
@@ -1435,8 +1462,8 @@ impl Filesystem for HelloFS<InodeMapping<SimpleInodeAccessHandle<MyFsKey>>>
                 reply.ok();
             },
             Err(errno) => {
-                self.new_action(
-                    &view,
+                self.inode_mapping.log_action(
+                    &parent_access_handle,
                     Action::Unlink {
                         location,
                         result: Err(errno as i32)
@@ -1458,13 +1485,13 @@ fn main() {
 
     cfg.acl = fuser::SessionACL::All;
 
-    let inode_mapping: InodeMapping<SimpleInodeAccessHandle<MyFsKey>> = InodeMapping(Mutex::new(InodeMappingData {
-        key_to_fuse: HashMap::new(),
-        access_handles: HashMap::new(),
-        next_fuse_ino: MAX_STATIC_FUSE_ENTRIES,
-    }));
-
     let mut resource_user_allocater = ResourceUserAllocater::new();
+
+    let inner_mapping = InodeMapping(Mutex::new(InodeMappingData {
+            key_to_fuse: HashMap::new(),
+            access_handles: HashMap::new(),
+            next_fuse_ino: MAX_STATIC_FUSE_ENTRIES,
+        }));
 
     let names = vec!["test", "test2"];
     let views = names.into_iter().map(|id| {
@@ -1481,7 +1508,7 @@ fn main() {
         let lower_id = LowerInodeId::from_stat_result(&stat);
 
         // Inode mapping for the root directory of the lower filesystem
-        let main_ino = inode_mapping.insert_path_fd(
+        let main_ino = inner_mapping.insert_path_fd(
             &MyFsKey {
                 lower_id: lower_id,
                 view_id: view_id.clone(),
@@ -1497,6 +1524,15 @@ fn main() {
         (id.to_string(), Arc::new(test_view))
     }).collect::<HashMap<_, _>>();
 
+    let inode_mapping = ViewMapper {
+        inode_mapping: inner_mapping,
+
+        views: views,
+
+        ino_tracker: Mutex::new(HashMap::new()),
+        lookup_tracker: Mutex::new(HashMap::new()),
+    };
+
     let fs = HelloFS {
         reads_per_thread: (0..args.common_args.n_threads)
             .map(|_| AtomicU64::new(0))
@@ -1504,15 +1540,12 @@ fn main() {
         next_thread_index: AtomicUsize::new(0),
 
         inode_mapping: inode_mapping,
-        views: views,
 
         open_files: OpenFiles {
             open_fds: Mutex::new(HashMap::new()),
             current_fh: AtomicU64::new(0),
         },
 
-        ino_tracker: Mutex::new(HashMap::new()),
-        lookup_tracker: Mutex::new(HashMap::new()),
 
         fuse_gid: nix::unistd::Gid::current(),
         fuse_uid: nix::unistd::Uid::current(),
