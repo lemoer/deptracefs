@@ -193,8 +193,16 @@ where
         + std::fmt::Display + std::hash::Hash + Eq,
 {}
 
+trait Meta: Clone + Send + Sync {}
+
+impl<T> Meta for T
+where
+    T: Clone + Send + Sync,
+{}
+
 trait InodeAccessHandle {
     type KeyType: Key;
+    type MetaType: Meta;
 
     fn fd_access(&self) -> Arc<Mutex<OwnedFd>>;
 
@@ -244,18 +252,21 @@ trait InodeAccessHandle {
     }
 
     fn get_key(&self) -> Self::KeyType;
+    fn get_meta(&self) -> Self::MetaType;
 
-    fn new(key: Self::KeyType, fd: OwnedFd) -> Self;
+    fn new(key: Self::KeyType, fd: OwnedFd, meta: Self::MetaType) -> Self;
 }
 
 #[derive(Clone)]
-struct SimpleInodeAccessHandle<K: Clone> {
+struct SimpleInodeAccessHandle<K: Clone, M: Clone> {
     fd: Arc<Mutex<OwnedFd>>,
-    key: K
+    key: K,
+    meta: M,
 }
 
-impl<K: Key> InodeAccessHandle for SimpleInodeAccessHandle<K> {
+impl<K: Key, M: Meta> InodeAccessHandle for SimpleInodeAccessHandle<K, M> {
     type KeyType = K;
+    type MetaType = M;
 
     fn fd_access(&self) -> Arc<Mutex<OwnedFd>> {
         self.fd.clone()
@@ -265,10 +276,15 @@ impl<K: Key> InodeAccessHandle for SimpleInodeAccessHandle<K> {
         self.key.clone()
     }
 
-    fn new(key: Self::KeyType, fd: OwnedFd) -> Self {
+    fn get_meta(&self) -> Self::MetaType {
+        self.meta.clone()
+    }
+
+    fn new(key: Self::KeyType, fd: OwnedFd, meta: Self::MetaType) -> Self {
         Self {
             fd: Arc::new(Mutex::new(fd)),
-            key
+            key,
+            meta: meta,
         }
     }
 }
@@ -320,26 +336,34 @@ impl<T: InodeAccessHandle> InodeMapping<T> {
             return Err(maybe_fd.unwrap_err());
         };
 
-        Ok(self.insert_path_fd(key, fd))
+        Ok(self.insert_path_fd(key,  parent.get_meta(), fd, self.new_ino()))
+    }
+
+    fn new_ino(&self) -> INodeNo {
+        let mut mapping = self.0.lock().unwrap();
+        let new_fuse_ino = INodeNo(mapping.next_fuse_ino);
+        mapping.next_fuse_ino += 1;
+        new_fuse_ino
     }
 
     fn insert_path_fd(
         &self,
         key: &T::KeyType,
-        fd: OwnedFd
+        meta: T::MetaType,
+        fd: OwnedFd,
+        ino: INodeNo,
     ) -> INodeNo {
         let mut mapping = self.0.lock().unwrap();
 
-        let new_fuse_ino = INodeNo(mapping.next_fuse_ino);
-        mapping.next_fuse_ino += 1;
         mapping.key_to_fuse
             .entry(key.clone())
-            .or_insert(new_fuse_ino);
-        mapping.access_handles.insert(new_fuse_ino, T::new(
+            .or_insert(ino);
+        mapping.access_handles.insert(ino, T::new(
             key.clone(),
             fd,
+            meta,
         ));
-        new_fuse_ino
+        ino
     }
 }
 
@@ -358,17 +382,17 @@ trait ChildKey {
     fn child_key(&self, lower_id: LowerInodeId) -> Self;
 }
 
-impl<K: Key + ChildKey + 'static> PassthroughMapping for InodeMapping<SimpleInodeAccessHandle<K>> {
-    type InodeAccessHandleType = SimpleInodeAccessHandle<K>;
+impl<K: Key + ChildKey + 'static, M: Meta + 'static> PassthroughMapping for InodeMapping<SimpleInodeAccessHandle<K, M>> {
+    type InodeAccessHandleType = SimpleInodeAccessHandle<K, M>;
 
-    fn get_access_handle(&self, inode: &INodeNo) -> Option<SimpleInodeAccessHandle<K>> {
+    fn get_access_handle(&self, inode: &INodeNo) -> Option<SimpleInodeAccessHandle<K, M>> {
         let mapping = self.0.lock().unwrap();
         mapping.access_handles.get(inode).cloned()
     }
 
     fn resolve_child(
         &self,
-        parent_handle: &SimpleInodeAccessHandle<K>,
+        parent_handle: &SimpleInodeAccessHandle<K, M>,
         filename: &str
     ) -> Result<(INodeNo, stat::FileStat), nix::errno::Errno> {
         let stat_result = parent_handle.fstat_child(filename)?;
@@ -398,7 +422,7 @@ impl<K: Key + ChildKey + 'static> PassthroughMapping for InodeMapping<SimpleInod
 }
 
 struct ViewMapper {
-    inode_mapping: InodeMapping<SimpleInodeAccessHandle<MyFsKey>>,
+    inode_mapping: InodeMapping<SimpleInodeAccessHandle<MyFsKey, Arc<View>>>,
     views: HashMap<ViewId, Arc<View>>,
 
     ino_tracker: Mutex<HashMap<LowerInodeId, ResourceState>>,
@@ -406,7 +430,7 @@ struct ViewMapper {
 }
 
 impl PassthroughMapping for ViewMapper {
-    type InodeAccessHandleType = SimpleInodeAccessHandle<MyFsKey>;
+    type InodeAccessHandleType = SimpleInodeAccessHandle<MyFsKey, Arc<View>>;
 
     fn get_access_handle(&self, inode: &INodeNo) -> Option<Self::InodeAccessHandleType> {
         self.inode_mapping.get_access_handle(inode)
@@ -421,9 +445,8 @@ impl PassthroughMapping for ViewMapper {
     }
 
     fn log_action(&self, action_handle: &Self::InodeAccessHandleType, action: Action) {
-        let Some(view) = self.views.get(&action_handle.get_key().view_id) else {
-            panic!("View not found for action handle");
-        };
+        let meta = action_handle.get_meta();
+        let view = meta.as_ref();
 
         match action {
             Action::Read { file: ino }
@@ -1508,20 +1531,29 @@ fn main() {
         let lower_id = LowerInodeId::from_stat_result(&stat);
 
         // Inode mapping for the root directory of the lower filesystem
-        let main_ino = inner_mapping.insert_path_fd(
+        let main_ino = inner_mapping.new_ino();
+
+        let test_view = Arc::new(
+            View {
+                main_ino: main_ino,
+                id: id.to_string(),
+                actions: boxcar::Vec::new(),
+                resource_user: resource_user_allocater.allocate()
+            }
+        );
+
+        inner_mapping.insert_path_fd(
             &MyFsKey {
                 lower_id: lower_id,
                 view_id: view_id.clone(),
             },
-            lower_fd
+            test_view.clone(),
+            lower_fd,
+            main_ino,
         );
-        let test_view = View {
-            main_ino: main_ino,
-            id: id.to_string(),
-            actions: boxcar::Vec::new(),
-            resource_user: resource_user_allocater.allocate()
-        };
-        (id.to_string(), Arc::new(test_view))
+
+
+        (id.to_string(), test_view)
     }).collect::<HashMap<_, _>>();
 
     let inode_mapping = ViewMapper {
