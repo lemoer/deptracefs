@@ -794,6 +794,7 @@ struct HelloFS<T: PassthroughMapping> {
 
     open_files: OpenFiles,
 
+    allow_foreign_access: bool,
     fuse_uid: nix::unistd::Uid,
     fuse_gid: nix::unistd::Gid,
 }
@@ -934,6 +935,10 @@ where
     }
 
     fn assert_same_rights(&self, req: &Request, ino: INodeNo) {
+        if self.allow_foreign_access {
+            return;
+        }
+
         let uid = req.uid();
         let gid = req.gid();
         
@@ -944,6 +949,10 @@ where
     }
 
     fn assert_same_rights_no_ino(&self, req: &Request) {
+        if self.allow_foreign_access {
+            return;
+        }
+
         let uid = req.uid();
         let gid = req.gid();
 
@@ -1628,7 +1637,7 @@ fn main() {
             current_fh: AtomicU64::new(0),
         },
 
-
+        allow_foreign_access: args.common_args.allow_foreign_access,
         fuse_gid: nix::unistd::Gid::current(),
         fuse_uid: nix::unistd::Uid::current(),
     };

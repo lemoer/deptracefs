@@ -16,6 +16,10 @@ pub struct CommonArgs {
     #[clap(long)]
     pub allow_root: bool,
 
+    /// Allow foreign access to the filesystem
+    #[clap(long, default_value_t = false)]
+    pub allow_foreign_access: bool,
+
     /// Number of threads to use
     #[clap(long, default_value_t = 1)]
     pub n_threads: usize,
