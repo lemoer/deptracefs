@@ -1,7 +1,6 @@
 mod common;
 
 use std::fmt;
-use std::fmt::Display;
 use std::os::fd::AsFd;
 use std::os::fd::AsRawFd;
 use std::os::fd::OwnedFd;
@@ -138,6 +137,12 @@ struct LowerInodeId {
     ino: u64
 }
 
+impl std::fmt::Display for LowerInodeId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "LID({},{})", self.dev, self.ino)
+    }
+}
+
 impl LowerInodeId {
     fn from_stat_result(stat: &stat::FileStat) -> Self {
         LowerInodeId {
@@ -261,7 +266,7 @@ trait InodeAccessHandle {
 struct SimpleInodeAccessHandle<K: Clone, M: Clone> {
     fd: Arc<Mutex<OwnedFd>>,
     key: K,
-    meta: M,
+    meta: M, // This field is inherited to child inodes, when they are resolved.
 }
 
 impl<K: Key, M: Meta> InodeAccessHandle for SimpleInodeAccessHandle<K, M> {
@@ -368,12 +373,13 @@ impl<T: InodeAccessHandle> InodeMapping<T> {
 }
 
 trait PassthroughMapping: Send + Sync + 'static {
-    type InodeAccessHandleType: InodeAccessHandle;
+    type InodeAccessHandleType: InodeAccessHandle + LowerRepr;
 
     fn get_access_handle(&self, inode: &INodeNo) -> Option<Self::InodeAccessHandleType>;
-    fn resolve_child(&self, parent_handle: &Self::InodeAccessHandleType, filename: &str) -> Result<(INodeNo, stat::FileStat), nix::errno::Errno>;
+    fn resolve_child(&self, parent_handle: &Self::InodeAccessHandleType, filename: &str)
+        -> Result<(INodeNo, stat::FileStat, Self::InodeAccessHandleType), nix::errno::Errno>;
 
-    fn log_action(&self, action_handle: &Self::InodeAccessHandleType, action: Action);
+    fn log_action(&self, action: Action<Self::InodeAccessHandleType>);
 
     fn to_be_deprecated(&self) -> HashMap<ViewId, Arc<View>>;
 }
@@ -382,7 +388,7 @@ trait ChildKey {
     fn child_key(&self, lower_id: LowerInodeId) -> Self;
 }
 
-impl<K: Key + ChildKey + 'static, M: Meta + 'static> PassthroughMapping for InodeMapping<SimpleInodeAccessHandle<K, M>> {
+impl<K: Key + ChildKey + 'static + LowerRepr, M: Meta + 'static> PassthroughMapping for InodeMapping<SimpleInodeAccessHandle<K, M>> {
     type InodeAccessHandleType = SimpleInodeAccessHandle<K, M>;
 
     fn get_access_handle(&self, inode: &INodeNo) -> Option<SimpleInodeAccessHandle<K, M>> {
@@ -394,7 +400,7 @@ impl<K: Key + ChildKey + 'static, M: Meta + 'static> PassthroughMapping for Inod
         &self,
         parent_handle: &SimpleInodeAccessHandle<K, M>,
         filename: &str
-    ) -> Result<(INodeNo, stat::FileStat), nix::errno::Errno> {
+    ) -> Result<(INodeNo, stat::FileStat, SimpleInodeAccessHandle<K, M>), nix::errno::Errno> {
         let stat_result = parent_handle.fstat_child(filename)?;
 
         let lower_id = LowerInodeId::from_stat_result(&stat_result);
@@ -410,16 +416,32 @@ impl<K: Key + ChildKey + 'static, M: Meta + 'static> PassthroughMapping for Inod
             return Err(nix::errno::Errno::ENOENT);
         };
 
-        Ok((ino, stat_result))
+        // TODO: quick and dirty/
+        let access_handle = self.get_access_handle(&ino).unwrap(); // TODO: handle error properly
+
+        Ok((ino, stat_result, access_handle))
     }
 
     // TODO: get rid of...
-    fn log_action(&self, _: &Self::InodeAccessHandleType, _: Action) {}
+    fn log_action(&self, _: Action<Self::InodeAccessHandleType>) {}
 
     fn to_be_deprecated(&self) -> HashMap<ViewId, Arc<View>> {
         HashMap::new()
     }
 }
+
+impl LowerRepr for MyFsKey {
+    fn lower_repr(&self) -> String {
+        format!("{}", self.lower_id)
+    }
+}
+
+impl<T: Clone> GetView for SimpleInodeAccessHandle<T, Arc<View>> {
+    fn get_view(&self) -> Arc<View> {
+        self.meta.clone()
+    }
+}
+
 
 struct ViewMapper {
     inode_mapping: InodeMapping<SimpleInodeAccessHandle<MyFsKey, Arc<View>>>,
@@ -440,27 +462,28 @@ impl PassthroughMapping for ViewMapper {
         &self,
         parent_handle: &Self::InodeAccessHandleType,
         filename: &str
-    ) -> Result<(INodeNo, stat::FileStat), nix::errno::Errno> {
+    ) -> Result<(INodeNo, stat::FileStat, Self::InodeAccessHandleType), nix::errno::Errno> {
         self.inode_mapping.resolve_child(parent_handle, filename)
     }
 
-    fn log_action(&self, action_handle: &Self::InodeAccessHandleType, action: Action) {
-        let meta = action_handle.get_meta();
-        let view = meta.as_ref();
+    fn log_action(&self, action: Action<Self::InodeAccessHandleType>) {
+        let view_arc = action.get_view();
+        let view = view_arc.as_ref();
 
         match action {
-            Action::Read { file: ino }
-            | Action::DirListing { dir: ino } => {
-                let access_case = self.with_ino_state_locked(ino, |state| {
+            Action::Read { ref file }
+            | Action::DirListing { dir: ref file } => {
+                let lower_id = file.get_key().lower_id;
+                let access_case = self.with_ino_state_locked(lower_id, |state| {
                     state.access(view.resource_user)
                 });
 
                 self.log_access(view, access_case, action, "INO: ");
-
             }
-            Action::Write { file: ino } 
-            | Action::SetAttributes { file: ino } => {
-                let claim_case = self.with_ino_state_locked(ino, |state| {
+            Action::Write { ref file }
+            | Action::SetAttributes { ref file } => {
+                let lower_id = file.get_key().lower_id;
+                let claim_case = self.with_ino_state_locked(lower_id, |state| {
                     state.claim(view.resource_user)
                 });
 
@@ -473,7 +496,8 @@ impl PassthroughMapping for ViewMapper {
                 ref location,
                 result: Err(_)
             } => {
-                let access_case = self.with_lookup_state_locked(location, |state| {
+                let parent_lower_id = location.parent_access_handle.get_key().lower_id;
+                let access_case = self.with_lookup_state_locked(parent_lower_id, location.name.as_str(), |state| {
                     state.access(view.resource_user)
                 });
 
@@ -481,15 +505,17 @@ impl PassthroughMapping for ViewMapper {
             }
             Action::Create { 
                 ref location,
-                result: Ok(ino)
+                result: Ok(ref file)
             } => {
-                let lookup_claim_case = self.with_lookup_state_locked(location, |state| {
+                let parent_lower_id = location.parent_access_handle.get_key().lower_id;
+                let lookup_claim_case = self.with_lookup_state_locked(parent_lower_id, location.name.as_str(), |state| {
                     state.claim(view.resource_user)
                 });
 
                 self.log_claim(view, lookup_claim_case, action.clone(), "LKP: ");
 
-                let ino_claim_case = self.with_ino_state_locked(ino, |state| {
+                let lower_id = file.get_key().lower_id;
+                let ino_claim_case = self.with_ino_state_locked(lower_id, |state| {
                     state.claim(view.resource_user)
                 });
 
@@ -499,7 +525,8 @@ impl PassthroughMapping for ViewMapper {
                 ref location,
                 result: Ok(())
             } => {
-                let claim_result = self.with_lookup_state_locked(location, |state| {
+                let parent_lower_id = location.parent_access_handle.get_key().lower_id;
+                let claim_result = self.with_lookup_state_locked(parent_lower_id, location.name.as_str(), |state| {
                     state.claim(view.resource_user)
                 });
 
@@ -517,18 +544,8 @@ impl PassthroughMapping for ViewMapper {
 }
 
 impl ViewMapper {
-    fn resolve_lower_id_or_panic(&self, ino: INodeNo) -> LowerInodeId {
-        let access_handle = self.inode_mapping.get_access_handle(&ino).expect(
-            "Bug: lower id could not be resolved."
-        );
-
-        access_handle.get_key().lower_id
-    }
-
-    fn with_ino_state_locked<F, R>(&self, ino: INodeNo, f: F) -> R
+    fn with_ino_state_locked<F, R>(&self, lower_id: LowerInodeId, f: F) -> R
     where F: FnOnce(&mut ResourceState) -> R {
-        let lower_id = self.resolve_lower_id_or_panic(ino);
-
         let mut guard = self.ino_tracker.lock().unwrap();
 
         let resource_state = guard
@@ -538,12 +555,11 @@ impl ViewMapper {
         f(resource_state)
     }
 
-    fn with_lookup_state_locked<F, R>(&self, location: &FileLocation, f: F) -> R
+    fn with_lookup_state_locked<F, R>(&self, parent_lower_id: LowerInodeId, name: &str, f: F) -> R
     where F: FnOnce(&mut ResourceState) -> R {
-        let parent_lower_id = self.resolve_lower_id_or_panic(location.parent);
         let lower_lookup = LowerLookup {
             parent: parent_lower_id,
-            name: location.name.clone(),
+            name: name.to_string(),
         };
 
         let mut guard = self.lookup_tracker.lock().unwrap();
@@ -555,7 +571,7 @@ impl ViewMapper {
         f(resource_state)
     }
 
-    fn log_claim(&self, view: &View, claim_case: ClaimCase, action: Action, prefix: &str) {
+    fn log_claim(&self, view: &View, claim_case: ClaimCase, action: Action<SimpleInodeAccessHandle<MyFsKey, Arc<View>>>, prefix: &str) {
         match claim_case {
             ClaimCase::AlreadyClaimed => { /* skip */ }
             ClaimCase::JustClaimed { reason, .. } => {
@@ -579,7 +595,7 @@ impl ViewMapper {
         }
     }
 
-    fn log_access(&self, view: &View, access_case: AccessCase, action: Action, prefix: &str) {
+    fn log_access(&self, view: &View, access_case: AccessCase, action: Action<SimpleInodeAccessHandle<MyFsKey, Arc<View>>>, prefix: &str) {
         match access_case {
             AccessCase::AccessOther { last_use: LastUse::InRecentRevision, .. } => {
                 /* skip */
@@ -641,73 +657,127 @@ struct View {
     main_ino: INodeNo,
     id: ViewId,
 
-    actions: boxcar::Vec<Arc<Action>>,
+    actions: boxcar::Vec<Arc<Action<SimpleInodeAccessHandle<MyFsKey, Arc<View>>>>>,
     resource_user: ResourceUserRef,
 }
 
 impl View {
-    fn consume_action(&self, action: Action) {
+    fn consume_action(&self, action: Action<SimpleInodeAccessHandle<MyFsKey, Arc<View>>>) {
         println!("View {} -> Action: {}", self.id, action);
 
         self.actions.push(Arc::new(action));
     }
 }
 
-#[derive(Clone, PartialEq, Eq)]
-struct FileLocation {
-    parent: INodeNo,
-    name: String,
+trait LowerRepr {
+    fn lower_repr(&self) -> String;
 }
 
-impl Display for FileLocation {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{{ parent: {}, name: {} }}", self.parent.0, self.name)
+impl<T: InodeAccessHandle> LowerRepr for T
+where
+    T::KeyType: LowerRepr
+{
+    fn lower_repr(&self) -> String {
+        self.get_key().lower_repr()
     }
 }
 
-type InodeOrNothing = Result<INodeNo, ()>;
-type InodeOrErrno = Result<INodeNo, i32>;
-type OkOrErrno = Result<(), i32>;
-
-#[derive(Clone, PartialEq, Eq)]
-enum Action {
-    Lookup { location: FileLocation, result: InodeOrNothing },
-    Create { location: FileLocation, result: InodeOrErrno },
-    Unlink { location: FileLocation, result: OkOrErrno },
-    Read { file: INodeNo },
-    Write { file: INodeNo },
-    DirListing { dir: INodeNo },
-    SetAttributes { file: INodeNo },
-    Rename { file: INodeNo, new_name: String },
-    Move { file: INodeNo, new_parent: INodeNo },
+impl<T: LowerRepr, E: std::fmt::Debug> LowerRepr for Result<T, E>
+where
+    T: LowerRepr
+{
+    fn lower_repr(&self) -> String {
+        match self {
+            Ok(t) => t.lower_repr(),
+            Err(e) => format!("Err({:?})", e),
+        }
+    }
 }
 
-impl fmt::Display for Action {
+#[derive(Clone)]
+struct LocationAccessHandle<AH: InodeAccessHandle> {
+    parent_access_handle: AH,
+    name: String,
+}
+
+fn to_location_access<AH: InodeAccessHandle>(from: AH, name: String) -> LocationAccessHandle<AH> {
+    LocationAccessHandle {
+        parent_access_handle: from,
+        name: name,
+    }
+}
+
+impl<AH: InodeAccessHandle + LowerRepr> fmt::Display for LocationAccessHandle<AH> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/{}", self.parent_access_handle.lower_repr(), self.name)
+    }
+}
+
+trait GetView {
+    fn get_view(&self) -> Arc<View>;
+}
+
+type OkOrErrno = Result<(), i32>;
+type AHOrNothing<AH> = Result<AH, ()>;
+type AHOrErrno<AH> = Result<AH, i32>;
+
+#[derive(Clone)]
+enum Action<AH: InodeAccessHandle + LowerRepr> {
+    Lookup { location: LocationAccessHandle<AH>, result: AHOrNothing<AH> },
+    Create { location: LocationAccessHandle<AH>, result: AHOrErrno<AH> },
+    Unlink { location: LocationAccessHandle<AH>, result: OkOrErrno },
+    Read { file: AH },
+    Write { file: AH },
+    DirListing { dir: AH },
+    SetAttributes { file: AH },
+    Rename { file: AH, new_name: String },
+    Move { file: AH, new_parent: AH },
+}
+
+impl<AH: InodeAccessHandle + LowerRepr + GetView> GetView for Action<AH> {
+    fn get_view(&self) -> Arc<View> {
+        let action_handle = match self {
+            Action::Lookup { location, .. } => &location.parent_access_handle,
+            Action::Create { location, .. } => &location.parent_access_handle,
+            Action::Unlink { location, .. } => &location.parent_access_handle,
+            Action::Read { file } => file,
+            Action::Write { file } => file,
+            Action::DirListing { dir } => dir,
+            Action::SetAttributes { file } => file,
+            Action::Rename { file, .. } => file,
+            Action::Move { file, .. } => file, // or new_parent depending on the intended semantics
+        };
+
+        action_handle.get_view()
+    }
+}
+
+impl<AH: InodeAccessHandle + LowerRepr> fmt::Display for Action<AH> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Action::Lookup { location, result } => {
-                write!(f, "Lookup {} -> {:?}", location, result)
+                write!(f, "Lookup {} -> {}", location, result.lower_repr())
             }
             Action::Read { file } => {
-                write!(f, "Read {{ file: {} }}", file.0)
+                write!(f, "Read {{ file: {} }}", file.lower_repr())
             }
             Action::Write { file } => {
-                write!(f, "Write {{ file: {} }}", file.0)
+                write!(f, "Write {{ file: {} }}", file.lower_repr())
             }
             Action::Rename { file, new_name } => {
-                write!(f, "Rename {{ file: {}, new_name: {} }}", file.0, new_name)
+                write!(f, "Rename {{ file: {}, new_name: {} }}", file.lower_repr(), new_name)
             }
             Action::Create { location, result } => {
-                write!(f, "Create {} -> {:?}", location, result)
+                write!(f, "Create {} -> {}", location, result.lower_repr())
             }
             Action::Move { file, new_parent } => {
-                write!(f, "Move {{ file: {}, new_parent: {} }}", file.0, new_parent.0)
+                write!(f, "Move {{ file: {}, new_parent: {} }}", file.lower_repr(), new_parent.lower_repr())
             }
             Action::DirListing { dir } => {
-                write!(f, "DirListing {{ dir: {} }}", dir.0)
+                write!(f, "DirListing {{ dir: {} }}", dir.lower_repr())
             }
             Action::SetAttributes { file } => {
-                write!(f, "SetAttributes {{ file: {} }}", file.0)
+                write!(f, "SetAttributes {{ file: {} }}", file.lower_repr())
             }
             Action::Unlink { location, result } => {
                 write!(f, "Unlink {} -> {:?}", location , result)
@@ -749,8 +819,10 @@ impl std::fmt::Display for MyFsKey {
     }
 }
 
-impl<T: PassthroughMapping> HelloFS<T> {
-
+impl<T: PassthroughMapping> HelloFS<T>
+where
+    T::InodeAccessHandleType: Clone
+{
     fn stats_content(&self) -> String {
         let mut content = String::new();
         for count in &self.reads_per_thread {
@@ -764,22 +836,15 @@ impl<T: PassthroughMapping> HelloFS<T> {
 
     fn resolve_child_inode(
         &self,
-        parent_handle: &T::InodeAccessHandleType,
-        parent_ino: INodeNo,
+        parent_handle: T::InodeAccessHandleType,
         filename: &str
     ) -> Result<(INodeNo, stat::FileStat), String> {
-        let resolve_result = self.inode_mapping.resolve_child(parent_handle, filename);
+        let resolve_result = self.inode_mapping.resolve_child(&parent_handle, filename);
 
-        let location = FileLocation {
-            parent: parent_ino,
-            name: filename.to_string(),
-        };
-
-        let Ok((fuse_ino, stat_result)) = resolve_result else {
+        let Ok((fuse_ino, stat_result, access_handle)) = resolve_result else {
             self.inode_mapping.log_action(
-                parent_handle,
                 Action::Lookup {
-                    location,
+                    location: to_location_access(parent_handle, filename.to_string()),
                     result: Err(())
                 }
             );
@@ -787,10 +852,9 @@ impl<T: PassthroughMapping> HelloFS<T> {
         };
 
         self.inode_mapping.log_action(
-            parent_handle,
             Action::Lookup {
-                location,
-                result: Ok(fuse_ino)
+                location: to_location_access(parent_handle, filename.to_string()),
+                result: Ok(access_handle)
             }
         );
 
@@ -828,8 +892,6 @@ impl<T: PassthroughMapping> HelloFS<T> {
             OFlag::O_DIRECTORY, Mode::empty()
         );
 
-        self.inode_mapping.log_action(&access_handle, Action::DirListing { dir: ino });
-
         let dir_fd1 = match maybe_fd {
             Ok(fd) => fd,
             Err(e) => {
@@ -853,8 +915,7 @@ impl<T: PassthroughMapping> HelloFS<T> {
 
             let (fuse_ino, stat_result)
                 = self.resolve_child_inode(
-                    &access_handle,
-                    ino,
+                    access_handle.clone(),
                     &filename
             ).expect("Failed to resolve child inode.");
 
@@ -866,6 +927,8 @@ impl<T: PassthroughMapping> HelloFS<T> {
             }
             offset_of_next_entry += 1;
         }
+
+        self.inode_mapping.log_action(Action::DirListing { dir: access_handle });
 
         reply.ok();
     }
@@ -892,6 +955,8 @@ impl<T: PassthroughMapping> HelloFS<T> {
 }
 
 impl<T: PassthroughMapping> Filesystem for HelloFS<T>
+where
+    T::InodeAccessHandleType: Clone,
 {
     fn lookup(&self, req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
         self.assert_same_rights(req, parent);
@@ -947,8 +1012,7 @@ impl<T: PassthroughMapping> Filesystem for HelloFS<T>
 
                 let Ok((fuse_ino, stat_result)) 
                     = self.resolve_child_inode(
-                        &parent_handle,
-                        parent,
+                        parent_handle,
                         &filename_lossy
                     )
                 else {
@@ -983,11 +1047,6 @@ impl<T: PassthroughMapping> Filesystem for HelloFS<T>
             return;
         };
 
-        let location = FileLocation {
-            parent,
-            name: name.to_str().unwrap().to_string()
-        };
-
         let oflag = OFlag::from_bits_truncate(flags);
         let mode = Mode::from_bits_truncate(mode & !umask);
 
@@ -1004,8 +1063,11 @@ impl<T: PassthroughMapping> Filesystem for HelloFS<T>
         let fd = match openat_result {
             Ok(fd) => fd,
             Err(e) => {
-                self.inode_mapping.log_action(&parent_handle, Action::Create {
-                    location,
+                self.inode_mapping.log_action(Action::Create {
+                    location: LocationAccessHandle {
+                        parent_access_handle: parent_handle,
+                        name: name.to_str().unwrap().to_string()
+                    },
                     result: Err(e as i32)
                 });
                 reply.error(Errno::from_i32(e as i32));
@@ -1013,7 +1075,8 @@ impl<T: PassthroughMapping> Filesystem for HelloFS<T>
             }
         };
 
-        let (fuse_ino, stat) = match self.inode_mapping.resolve_child(&parent_handle, name.to_str().unwrap()) {
+        let (fuse_ino, stat, access_handle)
+            = match self.inode_mapping.resolve_child(&parent_handle, name.to_str().unwrap()) {
             Ok(res) => res,
             Err(e) => {
                 println!("create: Failed to resolve just created child: {}", e);
@@ -1025,10 +1088,12 @@ impl<T: PassthroughMapping> Filesystem for HelloFS<T>
         let fh = self.open_files.insert(fd);
 
         self.inode_mapping.log_action(
-            &parent_handle,
             Action::Create {
-                location,
-                result: Ok(fuse_ino)
+                location: LocationAccessHandle {
+                    parent_access_handle: parent_handle,
+                    name: name.to_str().unwrap().to_string()
+                },
+                result: Ok(access_handle)
             }
         );
 
@@ -1116,7 +1181,7 @@ impl<T: PassthroughMapping> Filesystem for HelloFS<T>
             Err(e) => {
                 println!("setattr: Failed to open inode {}: {}", ino.0, e);
                 reply.error(Errno::from_i32(e as i32));
-                return;
+                panic!("HANDLE THIS WITH ACTION");
             }
         };
 
@@ -1143,13 +1208,9 @@ impl<T: PassthroughMapping> Filesystem for HelloFS<T>
             if let Err(e) = result {
                 println!("setattr: Failed to chmod inode {}: {}", ino.0, e);
                 reply.error(Errno::from_i32(e as i32));
-                return;
+                panic!("HANDLE THIS WITH ACTION");
             }
 
-            self.inode_mapping.log_action(
-                &access_handle,
-                Action::SetAttributes { file: ino }
-            );
         }
 
         // chown
@@ -1167,13 +1228,8 @@ impl<T: PassthroughMapping> Filesystem for HelloFS<T>
             if let Err(e) = result {
                 println!("setattr: Failed to chown inode {}: {}", ino.0, e);
                 reply.error(Errno::from_i32(e as i32));
-                return;
+                panic!("HANDLE THIS WITH ACTION");
             }
-
-            self.inode_mapping.log_action(
-                &access_handle,
-                Action::SetAttributes { file: ino }
-            );
         }
 
         // futimens
@@ -1187,13 +1243,8 @@ impl<T: PassthroughMapping> Filesystem for HelloFS<T>
             if let Err(e) = result {
                 println!("setattr: Failed to futimens inode {}: {}", ino.0, e);
                 reply.error(Errno::from_i32(e as i32));
-                return;
+                panic!("HANDLE THIS WITH ACTION");
             }
-
-            self.inode_mapping.log_action(
-                &access_handle,
-                Action::SetAttributes { file: ino }
-            );
         }
 
         // ftruncate
@@ -1207,7 +1258,7 @@ impl<T: PassthroughMapping> Filesystem for HelloFS<T>
                 Err(e) => {
                     println!("setattr: Failed to open writable fd for inode {}: {}", ino.0, e);
                     reply.error(Errno::from_i32(e as i32));
-                    return;
+                    panic!("HANDLE THIS WITH ACTION");
                 }
             };
 
@@ -1216,7 +1267,7 @@ impl<T: PassthroughMapping> Filesystem for HelloFS<T>
                 Err(_) => {
                     println!("setattr: Failed to convert size for inode {}", ino.0);
                     reply.error(Errno::EINVAL);
-                    return;
+                    panic!("HANDLE THIS WITH ACTION");
                 }
             };
             let result = ftruncate(
@@ -1224,13 +1275,9 @@ impl<T: PassthroughMapping> Filesystem for HelloFS<T>
             if let Err(e) = result {
                 println!("setattr: Failed to ftruncate inode {}: {}", ino.0, e);
                 reply.error(Errno::from_i32(e as i32));
-                return;
+                panic!("HANDLE THIS WITH ACTION");
             }
 
-            self.inode_mapping.log_action(
-                &access_handle,
-                Action::SetAttributes { file: ino }
-            );
         }
 
         let maybe_stat_result = nix::sys::stat::fstat(&fd);
@@ -1239,9 +1286,13 @@ impl<T: PassthroughMapping> Filesystem for HelloFS<T>
             Err(e) => {
                 println!("setattr: Failed to fstat inode {}: {}", ino.0, e);
                 reply.error(Errno::from_i32(e as i32));
-                return;
+                panic!("HANDLE THIS WITH ACTION");
             }
         };
+
+        self.inode_mapping.log_action(
+            Action::SetAttributes { file: access_handle }
+        );
 
         let fuser_stat = stat_to_fuser_stat(&ino, &stat_result);
         reply.attr(&TTL, &fuser_stat);
@@ -1273,7 +1324,7 @@ impl<T: PassthroughMapping> Filesystem for HelloFS<T>
             Err(e) => {
                 println!("open: Failed to open inode {}: {}", ino.0, e);
                 reply.error(Errno::from_i32(e as i32));
-                return;
+                panic!("HANDLE THIS WITH ACTION");
             }
         };
 
@@ -1346,12 +1397,13 @@ impl<T: PassthroughMapping> Filesystem for HelloFS<T>
                     return;
                 };
 
-                self.inode_mapping.log_action(&access_handle, Action::Read { file: ino });
-
                 // read the data into a buffer and return it
                 let mut buf = vec![0u8; size as usize];
                 let res = nix::sys::uio::pread(
                     fd.as_fd(), &mut buf, offset as i64);
+
+                self.inode_mapping.log_action(Action::Read { file: access_handle });
+
                 match res {
                     Ok(n) => {
                         reply.data(&buf[..n]);
@@ -1401,7 +1453,7 @@ impl<T: PassthroughMapping> Filesystem for HelloFS<T>
             Ok(n) => {
                 reply.written(n as u32);
 
-                self.inode_mapping.log_action(&access_handle, Action::Write { file: _ino });
+                self.inode_mapping.log_action(Action::Write { file: access_handle });
             }
             Err(e) => {
                 println!("write: Failed to pwrite: {}", e);
@@ -1460,11 +1512,6 @@ impl<T: PassthroughMapping> Filesystem for HelloFS<T>
             return;
         };
 
-        let location = FileLocation {
-            parent,
-            name: name.to_str().unwrap().to_string(),
-        };
-
         let result = parent_access_handle.with_path_fd(|dirfd| {
             nix::unistd::unlinkat(
                 dirfd,
@@ -1473,12 +1520,16 @@ impl<T: PassthroughMapping> Filesystem for HelloFS<T>
             )
         });
 
+        let location_access_handle = LocationAccessHandle {
+            parent_access_handle,
+            name: name.to_str().unwrap().to_string()
+        };
+
         match result {
             Ok(()) => {
                 self.inode_mapping.log_action(
-                    &parent_access_handle,
                     Action::Unlink {
-                        location,
+                        location: location_access_handle,
                         result: Ok(())
                     }
                 );
@@ -1486,9 +1537,8 @@ impl<T: PassthroughMapping> Filesystem for HelloFS<T>
             },
             Err(errno) => {
                 self.inode_mapping.log_action(
-                    &parent_access_handle,
                     Action::Unlink {
-                        location,
+                        location: location_access_handle,
                         result: Err(errno as i32)
                     }
                 );
