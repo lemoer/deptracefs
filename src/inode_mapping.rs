@@ -15,7 +15,7 @@ where
 pub trait GetKey {
     type KeyType: Key;
 
-    fn get_key(&self) -> Self::KeyType;
+    fn get_key(&self) -> Option<Self::KeyType>;
 }
 
 struct InodeMappingData<K, T> {
@@ -49,9 +49,10 @@ impl<
         ino: INodeNo,
     ) {
         let mut mapping = self.0.lock().unwrap();
-        let key = access_handle.get_key();
 
-        mapping.key_to_fuse.insert(key.clone(), ino);
+        if let Some(key) = access_handle.get_key() {
+            mapping.key_to_fuse.insert(key, ino);
+        }
         mapping.access_handles.insert(ino, access_handle.clone());
     }
 

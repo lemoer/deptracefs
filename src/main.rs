@@ -71,11 +71,11 @@ impl SimpleInodeAccessHandle {
 impl GetKey for SimpleInodeAccessHandle {
     type KeyType = MyFsKey;
 
-    fn get_key(&self) -> Self::KeyType {
-        MyFsKey {
+    fn get_key(&self) -> Option<Self::KeyType> {
+        Some(MyFsKey {
             lower_id: self.lower_id.clone(),
             view_id: self.view.id.clone()
-        }
+        })
     }
 }
 
@@ -367,11 +367,11 @@ struct MyFsKey {
     view_id: ViewId,
 }
 
-impl ChildKey for MyFsKey {
-    fn child_key(&self, lower_id: LowerInodeId) -> Self {
+impl ChildKey<MyFsKey> for SimpleInodeAccessHandle {
+    fn child_key(&self, lower_id: LowerInodeId) -> MyFsKey {
         MyFsKey {
             lower_id,
-            view_id: self.view_id.clone(),
+            view_id: self.view.id.clone(),
         }
     }
 }

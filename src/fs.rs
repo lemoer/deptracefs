@@ -113,8 +113,8 @@ const STATS_PER_THREAD_ATTR: FileAttr = FileAttr {
     blksize: 512,
 };
 
-pub trait ChildKey {
-    fn child_key(&self, lower_id: LowerInodeId) -> Self;
+pub trait ChildKey<K> {
+    fn child_key(&self, lower_id: LowerInodeId) -> K;
 }
 
 pub trait Logger {
@@ -254,8 +254,8 @@ impl<
     K
 > HelloFS<T, L>
 where
-    AH: Clone + GetKey<KeyType = K> + InodeAccessHandle<KeyType = K> + LowerRepr,
-    K: LowerRepr + ChildKey,
+    AH: Clone + GetKey<KeyType = K> + ChildKey<K> + InodeAccessHandle<KeyType = K> + LowerRepr,
+    K: LowerRepr,
 {
     pub fn new(n_threads: usize, inode_mapping: T, allow_foreign_access: bool, logger: L) -> Self {
         HelloFS {
@@ -300,7 +300,7 @@ where
 
         let lower_id = LowerInodeId::from_stat_result(&stat_result);
 
-        let key = parent_handle.get_key().child_key(lower_id.clone());
+        let key = parent_handle.child_key(lower_id.clone());
 
         if let Some(ino) = self.inode_mapping.get_ino(&key) {
             return Ok((ino, stat_result));
@@ -441,8 +441,8 @@ impl<
     K,
 > Filesystem for HelloFS<T, L>
 where
-    AH: Clone + GetKey<KeyType = K> + InodeAccessHandle<KeyType = K> + LowerRepr,
-    K: LowerRepr + ChildKey,
+    AH: Clone + GetKey<KeyType = K> + InodeAccessHandle<KeyType = K> + LowerRepr + ChildKey<K>,
+    K: LowerRepr,
 {
     fn lookup(&self, req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
         self.assert_same_rights(req, parent);
