@@ -23,7 +23,7 @@ use crate::resource_tracker::JustClaimedReason;
 use crate::resource_tracker::LastUse;
 use crate::resource_tracker::{ResourceUserAllocater, ResourceUserRef, ResourceState};
 use crate::inode_mapping::{PassthroughMapping, MayHaveBackRef, InodeMapping};
-use crate::fs::{LowerInodeId, InodeAccessHandle, ToBeDeprecated, Logger, HelloFS, ChildKey};
+use crate::fs::{LowerInodeId, InodeAccessHandle, ToBeDeprecated, Logger, HelloFS, ChildBackRef};
 use crate::action::{Action, LowerRepr};
 
 mod basic_types;
@@ -365,8 +365,8 @@ struct MyFsKey {
     view_id: ViewId,
 }
 
-impl ChildKey<MyFsKey> for SimpleInodeAccessHandle {
-    fn child_key(&self, lower_id: LowerInodeId) -> MyFsKey {
+impl ChildBackRef<MyFsKey> for SimpleInodeAccessHandle {
+    fn child_back_ref(&self, lower_id: LowerInodeId) -> MyFsKey {
         MyFsKey {
             lower_id,
             view_id: self.view.id.clone(),

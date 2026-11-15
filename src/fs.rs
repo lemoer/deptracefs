@@ -113,8 +113,8 @@ const STATS_PER_THREAD_ATTR: FileAttr = FileAttr {
     blksize: 512,
 };
 
-pub trait ChildKey<K> {
-    fn child_key(&self, lower_id: LowerInodeId) -> K;
+pub trait ChildBackRef<K> {
+    fn child_back_ref(&self, lower_id: LowerInodeId) -> K;
 }
 
 pub trait Logger {
@@ -254,7 +254,7 @@ impl<
     B
 > HelloFS<T, L>
 where
-    AH: Clone + ChildKey<B> + InodeAccessHandle<BackRefType = B> + LowerRepr,
+    AH: Clone + ChildBackRef<B> + InodeAccessHandle<BackRefType = B> + LowerRepr,
     B: LowerRepr,
 {
     pub fn new(n_threads: usize, inode_mapping: T, allow_foreign_access: bool, logger: L) -> Self {
@@ -300,7 +300,7 @@ where
 
         let lower_id = LowerInodeId::from_stat_result(&stat_result);
 
-        let key = parent_handle.child_key(lower_id.clone());
+        let key = parent_handle.child_back_ref(lower_id.clone());
 
         if let Some(ino) = self.inode_mapping.back_ref(&key) {
             return Ok((ino, stat_result));
@@ -441,7 +441,7 @@ impl<
     B,
 > Filesystem for HelloFS<T, L>
 where
-    AH: Clone + InodeAccessHandle<BackRefType = B> + LowerRepr + ChildKey<B>,
+    AH: Clone + InodeAccessHandle<BackRefType = B> + LowerRepr + ChildBackRef<B>,
     B: LowerRepr,
 {
     fn lookup(&self, req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
