@@ -256,7 +256,6 @@ trait InodeAccessHandle: Sized {
         })
     }
 
-    fn get_key(&self) -> Self::KeyType;
     fn get_meta(&self) -> Self::MetaType;
 
     fn new(key: Self::KeyType, fd: OwnedFd, meta: Self::MetaType) -> Self;
@@ -271,16 +270,20 @@ struct SimpleInodeAccessHandle<K: Clone, M: Clone> {
     meta: M, // This field is inherited to child inodes, when they are resolved.
 }
 
+impl<K: Clone, M: Clone> GetKey for SimpleInodeAccessHandle<K, M> {
+    type KeyType = K;
+
+    fn get_key(&self) -> Self::KeyType {
+        self.key.clone()
+    }
+}
+
 impl<K: Key + ChildKey, M: Meta> InodeAccessHandle for SimpleInodeAccessHandle<K, M> {
     type KeyType = K;
     type MetaType = M;
 
     fn fd_access(&self) -> Arc<Mutex<OwnedFd>> {
         self.fd.clone()
-    }
-
-    fn get_key(&self) -> Self::KeyType {
-        self.key.clone()
     }
 
     fn get_meta(&self) -> Self::MetaType {
@@ -317,20 +320,17 @@ impl<K: Key + ChildKey, M: Meta> InodeAccessHandle for SimpleInodeAccessHandle<K
     }
 }
 
-struct InodeMappingData<T: InodeAccessHandle> {
-    key_to_fuse: HashMap<T::KeyType, INodeNo>,
+struct InodeMappingData<K, T> {
+    key_to_fuse: HashMap<K, INodeNo>,
     access_handles: HashMap<INodeNo, T>,
     next_fuse_ino: u64,
 }
 
-struct InodeMapping<T: InodeAccessHandle>(Mutex<InodeMappingData<T>>);
-
-impl<T: InodeAccessHandle> InodeMapping<T> {
-
-}
+struct InodeMapping<K, T>(Mutex<InodeMappingData<K, T>>);
 
 trait PassthroughMapping: Send + Sync + 'static {
-    type InodeAccessHandleType: InodeAccessHandle + LowerRepr;
+    type InodeAccessHandleType: GetKey;
+    type KeyType;
 
     fn get_access_handle(&self, inode: &INodeNo) -> Option<Self::InodeAccessHandleType>;
 
@@ -342,19 +342,30 @@ trait PassthroughMapping: Send + Sync + 'static {
         ino: INodeNo,
     );
 
-    fn get_ino(&self, key: &<Self::InodeAccessHandleType as InodeAccessHandle>::KeyType) -> Option<INodeNo>;
-
-    fn log_action(&self, action: Action<Self::InodeAccessHandleType>);
+    fn get_ino(&self, key: &Self::KeyType) -> Option<INodeNo>;
 
     fn to_be_deprecated(&self) -> HashMap<ViewId, Arc<View>>;
+}
+
+trait Logger {
+    type InodeAccessHandleType: InodeAccessHandle + LowerRepr;
+
+    fn log_action(&self, action: Action<Self::InodeAccessHandleType>);
 }
 
 trait ChildKey {
     fn child_key(&self, lower_id: LowerInodeId) -> Self;
 }
 
-impl<K: Key + ChildKey + 'static + LowerRepr, M: Meta + 'static> PassthroughMapping for InodeMapping<SimpleInodeAccessHandle<K, M>> {
-    type InodeAccessHandleType = SimpleInodeAccessHandle<K, M>;
+trait GetKey {
+    type KeyType;
+
+    fn get_key(&self) -> Self::KeyType;
+}
+
+impl<K: Key + ChildKey + 'static + LowerRepr + Clone, AH: GetKey<KeyType = K> + Clone + Send + 'static> PassthroughMapping for InodeMapping<K, AH> {
+    type InodeAccessHandleType = AH;
+    type KeyType = K;
 
     fn new_ino(&self) -> INodeNo {
         let mut mapping = self.0.lock().unwrap();
@@ -380,13 +391,10 @@ impl<K: Key + ChildKey + 'static + LowerRepr, M: Meta + 'static> PassthroughMapp
         mapping.access_handles.insert(ino, access_handle.clone());
     }
 
-    fn get_access_handle(&self, inode: &INodeNo) -> Option<SimpleInodeAccessHandle<K, M>> {
+    fn get_access_handle(&self, inode: &INodeNo) -> Option<AH> {
         let mapping = self.0.lock().unwrap();
         mapping.access_handles.get(inode).cloned()
     }
-
-    // TODO: get rid of...
-    fn log_action(&self, _: Action<Self::InodeAccessHandleType>) {}
 
     fn to_be_deprecated(&self) -> HashMap<ViewId, Arc<View>> {
         HashMap::new()
@@ -407,7 +415,7 @@ impl<T: Clone> GetView for SimpleInodeAccessHandle<T, Arc<View>> {
 
 
 struct ViewMapper {
-    inode_mapping: InodeMapping<SimpleInodeAccessHandle<MyFsKey, Arc<View>>>,
+    inode_mapping: InodeMapping<MyFsKey, SimpleInodeAccessHandle<MyFsKey, Arc<View>>>,
     views: HashMap<ViewId, Arc<View>>,
 
     ino_tracker: Mutex<HashMap<LowerInodeId, ResourceState>>,
@@ -416,6 +424,7 @@ struct ViewMapper {
 
 impl PassthroughMapping for ViewMapper {
     type InodeAccessHandleType = SimpleInodeAccessHandle<MyFsKey, Arc<View>>;
+    type KeyType = MyFsKey;
 
     fn get_access_handle(&self, inode: &INodeNo) -> Option<Self::InodeAccessHandleType> {
         self.inode_mapping.get_access_handle(inode)
@@ -438,6 +447,13 @@ impl PassthroughMapping for ViewMapper {
         self.inode_mapping.new_ino()
     }
 
+    fn to_be_deprecated(&self) -> HashMap<ViewId, Arc<View>> {
+        self.views.clone()
+    }
+}
+
+impl Logger for ViewMapper {
+    type InodeAccessHandleType = SimpleInodeAccessHandle<MyFsKey, Arc<View>>;
     fn log_action(&self, action: Action<Self::InodeAccessHandleType>) {
         let view_arc = action.get_view();
         let view = view_arc.as_ref();
@@ -508,10 +524,6 @@ impl PassthroughMapping for ViewMapper {
                 return;
             }
         };
-    }
-
-    fn to_be_deprecated(&self) -> HashMap<ViewId, Arc<View>> {
-        self.views.clone()
     }
 }
 
@@ -645,7 +657,7 @@ trait LowerRepr {
     fn lower_repr(&self) -> String;
 }
 
-impl<T: InodeAccessHandle> LowerRepr for T
+impl<T: GetKey> LowerRepr for T
 where
     T::KeyType: LowerRepr
 {
@@ -792,10 +804,10 @@ impl std::fmt::Display for MyFsKey {
     }
 }
 
-impl<T: PassthroughMapping> HelloFS<T>
+impl<T: PassthroughMapping<InodeAccessHandleType = AH, KeyType = K> + Logger<InodeAccessHandleType = AH>, AH, K> HelloFS<T>
 where
-    T::InodeAccessHandleType: Clone,
-    <T::InodeAccessHandleType as InodeAccessHandle>::KeyType: ChildKey,
+    AH: Clone + GetKey<KeyType = K> + InodeAccessHandle<KeyType = K>,
+    K: ChildKey + LowerRepr,
 {
     fn stats_content(&self) -> String {
         let mut content = String::new();
@@ -810,7 +822,7 @@ where
 
     fn resolve_child_inode(
         &self,
-        parent_handle: T::InodeAccessHandleType,
+        parent_handle: AH,
         filename: &str
     ) -> Result<(INodeNo, stat::FileStat), String> {
         let maybe_stat_result = parent_handle.fstat_child(filename);
@@ -856,7 +868,7 @@ where
 
     fn readdir_view(
         &self,
-        access_handle: T::InodeAccessHandleType,
+        access_handle: AH,
         req: &Request,
         ino: INodeNo,
         _fh: FileHandle,
@@ -955,10 +967,10 @@ where
     }
 }
 
-impl<T: PassthroughMapping> Filesystem for HelloFS<T>
+impl<T: PassthroughMapping<InodeAccessHandleType = AH, KeyType = K> + Logger<InodeAccessHandleType = AH>, AH, K> Filesystem for HelloFS<T>
 where
-    T::InodeAccessHandleType: Clone,
-    <T::InodeAccessHandleType as InodeAccessHandle>::KeyType: ChildKey,
+    AH: Clone + GetKey<KeyType = K> + InodeAccessHandle<KeyType = K>,
+    K: ChildKey + LowerRepr,
 {
     fn lookup(&self, req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
         self.assert_same_rights(req, parent);
