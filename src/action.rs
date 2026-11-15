@@ -1,0 +1,77 @@
+
+use std::fmt;
+
+use crate::basic_types::LocationAccessHandle;
+
+type OkOrErrno = Result<(), i32>;
+type AHOrNothing<AH> = Result<AH, ()>;
+type AHOrErrno<AH> = Result<AH, i32>;
+
+pub trait LowerRepr {
+    fn lower_repr(&self) -> String;
+}
+
+impl<T: LowerRepr, E: std::fmt::Debug> LowerRepr for Result<T, E>
+where
+    T: LowerRepr
+{
+    fn lower_repr(&self) -> String {
+        match self {
+            Ok(t) => t.lower_repr(),
+            Err(e) => format!("Err({:?})", e),
+        }
+    }
+}
+
+impl<AH: LowerRepr> LowerRepr for LocationAccessHandle<AH> {
+    fn lower_repr(&self) -> String {
+        format!("{}/{}", self.parent_access_handle.lower_repr(), self.name)
+    }
+}
+
+#[derive(Clone)]
+pub enum Action<AH: LowerRepr> {
+    Lookup { location: LocationAccessHandle<AH>, result: AHOrNothing<AH> },
+    Create { location: LocationAccessHandle<AH>, result: AHOrErrno<AH> },
+    Unlink { location: LocationAccessHandle<AH>, result: OkOrErrno },
+    Read { file: AH },
+    Write { file: AH },
+    DirListing { dir: AH },
+    SetAttributes { file: AH },
+    Rename { file: AH, new_name: String },
+    Move { file: AH, new_parent: AH },
+}
+
+impl<AH: LowerRepr> fmt::Display for Action<AH> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Action::Lookup { location, result } => {
+                write!(f, "Lookup {} -> {}", location.lower_repr(), result.lower_repr())
+            }
+            Action::Read { file } => {
+                write!(f, "Read {{ file: {} }}", file.lower_repr())
+            }
+            Action::Write { file } => {
+                write!(f, "Write {{ file: {} }}", file.lower_repr())
+            }
+            Action::Rename { file, new_name } => {
+                write!(f, "Rename {{ file: {}, new_name: {} }}", file.lower_repr(), new_name)
+            }
+            Action::Create { location, result } => {
+                write!(f, "Create {} -> {}", location.lower_repr(), result.lower_repr())
+            }
+            Action::Move { file, new_parent } => {
+                write!(f, "Move {{ file: {}, new_parent: {} }}", file.lower_repr(), new_parent.lower_repr())
+            }
+            Action::DirListing { dir } => {
+                write!(f, "DirListing {{ dir: {} }}", dir.lower_repr())
+            }
+            Action::SetAttributes { file } => {
+                write!(f, "SetAttributes {{ file: {} }}", file.lower_repr())
+            }
+            Action::Unlink { location, result } => {
+                write!(f, "Unlink {} -> {:?}", location.lower_repr(), result)
+            }
+        }
+    }
+}
