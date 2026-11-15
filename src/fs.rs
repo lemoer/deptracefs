@@ -255,7 +255,6 @@ impl<
 > HelloFS<T, L>
 where
     AH: Clone + ChildBackRef<B> + InodeAccessHandle<BackRefType = B> + LowerRepr,
-    B: LowerRepr,
 {
     pub fn new(n_threads: usize, inode_mapping: T, allow_foreign_access: bool, logger: L) -> Self {
         HelloFS {
@@ -442,7 +441,6 @@ impl<
 > Filesystem for HelloFS<T, L>
 where
     AH: Clone + InodeAccessHandle<BackRefType = B> + LowerRepr + ChildBackRef<B>,
-    B: LowerRepr,
 {
     fn lookup(&self, req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
         self.assert_same_rights(req, parent);

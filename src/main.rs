@@ -112,13 +112,6 @@ impl InodeAccessHandle for SimpleInodeAccessHandle {
     }
 }
 
-
-impl LowerRepr for MyFsKey {
-    fn lower_repr(&self) -> String {
-        format!("{}", self.lower_id)
-    }
-}
-
 impl GetView for SimpleInodeAccessHandle {
     fn get_view(&self) -> Arc<View> {
         self.view.clone()
