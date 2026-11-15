@@ -261,7 +261,7 @@ trait InodeAccessHandle: Sized {
 
     fn new(key: Self::KeyType, fd: OwnedFd, meta: Self::MetaType) -> Self;
 
-    fn open_child_access_handle(&self, filename: &str) -> Result<(Self, stat::FileStat), i32> ;
+    fn open_child_access_handle(&self, lower_id: LowerInodeId, filename: &str) -> Result<Self, i32> ;
 }
 
 #[derive(Clone)]
@@ -295,16 +295,7 @@ impl<K: Key + ChildKey, M: Meta> InodeAccessHandle for SimpleInodeAccessHandle<K
         }
     }
 
-    fn open_child_access_handle(&self, filename: &str) -> Result<(Self, stat::FileStat), i32> {
-        let maybe_stat_result = self.fstat_child(filename);
-
-        let stat_result = match maybe_stat_result {
-            Ok(stat) => stat,
-            Err(err) => return Err(err as i32),
-        };
-
-        let lower_id = LowerInodeId::from_stat_result(&stat_result);
-
+    fn open_child_access_handle(&self, lower_id: LowerInodeId, filename: &str) -> Result<Self, i32> {
         let maybe_fd = self.with_path_fd(|parent_fd| {
             nix::fcntl::openat(
                 parent_fd.as_fd(),
@@ -318,11 +309,11 @@ impl<K: Key + ChildKey, M: Meta> InodeAccessHandle for SimpleInodeAccessHandle<K
             return Err(maybe_fd.unwrap_err() as i32);
         };
 
-        Ok((Self {
+        Ok(Self {
             fd: Arc::new(Mutex::new(fd)),
             key: self.get_key().child_key(lower_id),
             meta: self.get_meta(),
-        }, stat_result))
+        })
     }
 }
 
@@ -803,7 +794,8 @@ impl std::fmt::Display for MyFsKey {
 
 impl<T: PassthroughMapping> HelloFS<T>
 where
-    T::InodeAccessHandleType: Clone
+    T::InodeAccessHandleType: Clone,
+    <T::InodeAccessHandleType as InodeAccessHandle>::KeyType: ChildKey,
 {
     fn stats_content(&self) -> String {
         let mut content = String::new();
@@ -821,9 +813,23 @@ where
         parent_handle: T::InodeAccessHandleType,
         filename: &str
     ) -> Result<(INodeNo, stat::FileStat), String> {
+        let maybe_stat_result = parent_handle.fstat_child(filename);
 
-        let (child_access_handle, stat_result) = match parent_handle.open_child_access_handle(filename) {
-            Ok((child_access_handle, stat_result)) => (child_access_handle, stat_result),
+        let stat_result = match maybe_stat_result {
+            Ok(stat) => stat,
+            Err(_) => return Err("Lower inode stat failed".to_string()),
+        };
+
+        let lower_id = LowerInodeId::from_stat_result(&stat_result);
+
+        let key = parent_handle.get_key().child_key(lower_id.clone());
+
+        if let Some(ino) = self.inode_mapping.get_ino(&key) {
+            return Ok((ino, stat_result));
+        }
+
+        let child_access_handle = match parent_handle.open_child_access_handle(lower_id, filename) {
+            Ok(child_access_handle) => child_access_handle,
             Err(e) => {
                 self.inode_mapping.log_action(
                     Action::Lookup {
@@ -952,6 +958,7 @@ where
 impl<T: PassthroughMapping> Filesystem for HelloFS<T>
 where
     T::InodeAccessHandleType: Clone,
+    <T::InodeAccessHandleType as InodeAccessHandle>::KeyType: ChildKey,
 {
     fn lookup(&self, req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
         self.assert_same_rights(req, parent);
@@ -1055,13 +1062,15 @@ where
             )
         });
 
+        let name_as_string = name.to_str().unwrap().to_string();
+
         let fd = match openat_result {
             Ok(fd) => fd,
             Err(e) => {
                 self.inode_mapping.log_action(Action::Create {
                     location: LocationAccessHandle {
                         parent_access_handle: parent_handle,
-                        name: name.to_str().unwrap().to_string()
+                        name: name_as_string
                     },
                     result: Err(e as i32)
                 });
@@ -1070,8 +1079,21 @@ where
             }
         };
 
-        let (access_handle, stat)
-            = match parent_handle.open_child_access_handle(name.to_str().unwrap()) {
+        let maybe_stat_result = parent_handle.fstat_child(&name_as_string);
+
+        let stat_result = match maybe_stat_result {
+            Ok(stat) => stat,
+            Err(err) => {
+                println!("create: Failed to stat child: {}", err);
+                reply.error(Errno::from_i32(err as i32));
+                return;
+            },
+        };
+
+        let lower_id = LowerInodeId::from_stat_result(&stat_result);
+
+        let access_handle
+            = match parent_handle.open_child_access_handle(lower_id.clone(), &name_as_string) {
             Ok(res) => res,
             Err(e) => {
                 println!("create: Failed to resolve just created child: {}", e);
@@ -1089,13 +1111,13 @@ where
             Action::Create {
                 location: LocationAccessHandle {
                     parent_access_handle: parent_handle,
-                    name: name.to_str().unwrap().to_string()
+                    name: name_as_string
                 },
                 result: Ok(access_handle)
             }
         );
 
-        let fuser_stat = stat_to_fuser_stat(&ino, &stat);
+        let fuser_stat = stat_to_fuser_stat(&ino, &stat_result);
         reply.created(
             &TTL,
             &fuser_stat,
