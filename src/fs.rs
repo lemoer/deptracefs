@@ -45,7 +45,7 @@ use nix::unistd::fchownat;
 use nix::unistd::ftruncate;
 
 use crate::basic_types::{LocationAccessHandle, to_location_access};
-use crate::inode_mapping::{PassthroughMapping, GetKey};
+use crate::inode_mapping::PassthroughMapping;
 use crate::open_files::OpenFiles;
 use crate::helper::maybe_timeornow_to_timespec;
 use crate::action::{Action, LowerRepr};
@@ -179,7 +179,7 @@ impl LowerInodeId {
 }
 
 pub trait InodeAccessHandle: Sized {
-    type KeyType;
+    type BackRefType;
 
     fn fd_access(&self) -> Arc<Mutex<OwnedFd>>;
 
@@ -247,15 +247,15 @@ pub struct HelloFS<T: PassthroughMapping, L: Logger> {
 }
 
 impl<
-    T: PassthroughMapping<InodeAccessHandleType = AH, KeyType = K>
+    T: PassthroughMapping<InodeAccessHandleType = AH, BackRefType = B>
         + ToBeDeprecated,
     L: Logger<InodeAccessHandleType = AH>,
     AH,
-    K
+    B
 > HelloFS<T, L>
 where
-    AH: Clone + GetKey<KeyType = K> + ChildKey<K> + InodeAccessHandle<KeyType = K> + LowerRepr,
-    K: LowerRepr,
+    AH: Clone + ChildKey<B> + InodeAccessHandle<BackRefType = B> + LowerRepr,
+    B: LowerRepr,
 {
     pub fn new(n_threads: usize, inode_mapping: T, allow_foreign_access: bool, logger: L) -> Self {
         HelloFS {
@@ -302,7 +302,7 @@ where
 
         let key = parent_handle.child_key(lower_id.clone());
 
-        if let Some(ino) = self.inode_mapping.get_ino(&key) {
+        if let Some(ino) = self.inode_mapping.back_ref(&key) {
             return Ok((ino, stat_result));
         }
 
@@ -434,15 +434,15 @@ where
 }
 
 impl<
-    T: PassthroughMapping<InodeAccessHandleType = AH, KeyType = K>
+    T: PassthroughMapping<InodeAccessHandleType = AH, BackRefType = B>
         + ToBeDeprecated,
     L: Logger<InodeAccessHandleType = AH> + Send + Sync + 'static,
     AH,
-    K,
+    B,
 > Filesystem for HelloFS<T, L>
 where
-    AH: Clone + GetKey<KeyType = K> + InodeAccessHandle<KeyType = K> + LowerRepr + ChildKey<K>,
-    K: LowerRepr,
+    AH: Clone + InodeAccessHandle<BackRefType = B> + LowerRepr + ChildKey<B>,
+    B: LowerRepr,
 {
     fn lookup(&self, req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
         self.assert_same_rights(req, parent);

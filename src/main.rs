@@ -22,7 +22,7 @@ use crate::resource_tracker::ClaimCase;
 use crate::resource_tracker::JustClaimedReason;
 use crate::resource_tracker::LastUse;
 use crate::resource_tracker::{ResourceUserAllocater, ResourceUserRef, ResourceState};
-use crate::inode_mapping::{PassthroughMapping, GetKey, InodeMapping};
+use crate::inode_mapping::{PassthroughMapping, MayHaveBackRef, InodeMapping};
 use crate::fs::{LowerInodeId, InodeAccessHandle, ToBeDeprecated, Logger, HelloFS, ChildKey};
 use crate::action::{Action, LowerRepr};
 
@@ -68,10 +68,8 @@ impl SimpleInodeAccessHandle {
     }
 }
 
-impl GetKey for SimpleInodeAccessHandle {
-    type KeyType = MyFsKey;
-
-    fn get_key(&self) -> Option<Self::KeyType> {
+impl MayHaveBackRef<MyFsKey> for SimpleInodeAccessHandle {
+    fn get_back_ref(&self) -> Option<MyFsKey> {
         Some(MyFsKey {
             lower_id: self.lower_id.clone(),
             view_id: self.view.id.clone()
@@ -86,7 +84,7 @@ impl LowerRepr for SimpleInodeAccessHandle {
 }
 
 impl InodeAccessHandle for SimpleInodeAccessHandle {
-    type KeyType = MyFsKey;
+    type BackRefType = MyFsKey;
 
     fn fd_access(&self) -> Arc<Mutex<OwnedFd>> {
         self.fd.clone()
@@ -134,14 +132,14 @@ struct ViewMapper {
 
 impl PassthroughMapping for ViewMapper {
     type InodeAccessHandleType = SimpleInodeAccessHandle;
-    type KeyType = MyFsKey;
+    type BackRefType = MyFsKey;
 
     fn get_access_handle(&self, inode: &INodeNo) -> Option<Self::InodeAccessHandleType> {
         self.inode_mapping.get_access_handle(inode)
     }
 
-    fn get_ino(&self, key: &<Self::InodeAccessHandleType as InodeAccessHandle>::KeyType) -> Option<INodeNo> {
-        self.inode_mapping.get_ino(key)
+    fn back_ref(&self, key: &<Self::InodeAccessHandleType as InodeAccessHandle>::BackRefType) -> Option<INodeNo> {
+        self.inode_mapping.back_ref(key)
     }
 
     fn insert_access_handle(

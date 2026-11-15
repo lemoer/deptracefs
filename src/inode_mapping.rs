@@ -4,32 +4,30 @@ use fuser::INodeNo;
 
 const MAX_STATIC_FUSE_ENTRIES: u64 = 1000;
 
-pub trait Key: Clone + Send + Sync + std::fmt::Debug + std::fmt::Display + std::hash::Hash + Eq {}
+pub trait BackRef: Clone + Send + Sync + std::fmt::Debug + std::fmt::Display + std::hash::Hash + Eq {}
 
-impl<T> Key for T
+impl<T> BackRef for T
 where
     T: Clone + Send + Sync + std::fmt::Debug
         + std::fmt::Display + std::hash::Hash + Eq,
 {}
 
-pub trait GetKey {
-    type KeyType: Key;
-
-    fn get_key(&self) -> Option<Self::KeyType>;
+pub trait MayHaveBackRef<B: BackRef> {
+    fn get_back_ref(&self) -> Option<B>;
 }
 
-struct InodeMappingData<K, T> {
-    key_to_fuse: HashMap<K, INodeNo>,
+struct InodeMappingData<B, T> {
+    back_refs: HashMap<B, INodeNo>,
     access_handles: HashMap<INodeNo, T>,
     next_fuse_ino: u64,
 }
 
 impl<
-    K: 'static + Key,
-    AH: GetKey<KeyType = K> + Clone + Send + 'static
-> PassthroughMapping for InodeMapping<K, AH> {
+    B: 'static + BackRef,
+    AH: MayHaveBackRef<B> + Clone + Send + 'static
+> PassthroughMapping for InodeMapping<B, AH> {
     type InodeAccessHandleType = AH;
-    type KeyType = K;
+    type BackRefType = B;
 
     fn new_ino(&self) -> INodeNo {
         let mut mapping = self.0.lock().unwrap();
@@ -38,9 +36,9 @@ impl<
         new_fuse_ino
     }
 
-    fn get_ino(&self, key: &K) -> Option<INodeNo> {
+    fn back_ref(&self, back_ref: &B) -> Option<INodeNo> {
         let mapping = self.0.lock().unwrap();
-        mapping.key_to_fuse.get(key).cloned()
+        mapping.back_refs.get(back_ref).cloned()
     }
 
     fn insert_access_handle(
@@ -50,8 +48,8 @@ impl<
     ) {
         let mut mapping = self.0.lock().unwrap();
 
-        if let Some(key) = access_handle.get_key() {
-            mapping.key_to_fuse.insert(key, ino);
+        if let Some(key) = access_handle.get_back_ref() {
+            mapping.back_refs.insert(key, ino);
         }
         mapping.access_handles.insert(ino, access_handle.clone());
     }
@@ -62,15 +60,15 @@ impl<
     }
 }
 
-pub struct InodeMapping<K, T>(Mutex<InodeMappingData<K, T>>);
+pub struct InodeMapping<B, T>(Mutex<InodeMappingData<B, T>>);
 
-impl<K, T> InodeMapping<K, T>
+impl<B, T> InodeMapping<B, T>
 where
-    K: Key,
+    B: BackRef,
 {
     pub fn new() -> Self {
         Self(Mutex::new(InodeMappingData {
-            key_to_fuse: HashMap::new(),
+            back_refs: HashMap::new(),
             access_handles: HashMap::new(),
             next_fuse_ino: MAX_STATIC_FUSE_ENTRIES,
         }))
@@ -78,8 +76,8 @@ where
 }
 
 pub trait PassthroughMapping: Send + Sync + 'static {
-    type InodeAccessHandleType: GetKey;
-    type KeyType;
+    type InodeAccessHandleType: MayHaveBackRef<Self::BackRefType>;
+    type BackRefType: BackRef;
 
     fn get_access_handle(&self, inode: &INodeNo) -> Option<Self::InodeAccessHandleType>;
 
@@ -91,5 +89,5 @@ pub trait PassthroughMapping: Send + Sync + 'static {
         ino: INodeNo,
     );
 
-    fn get_ino(&self, key: &Self::KeyType) -> Option<INodeNo>;
+    fn back_ref(&self, key: &Self::BackRefType) -> Option<INodeNo>;
 }
