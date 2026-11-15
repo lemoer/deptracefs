@@ -56,9 +56,11 @@ use crate::resource_tracker::ClaimCase;
 use crate::resource_tracker::JustClaimedReason;
 use crate::resource_tracker::LastUse;
 use crate::resource_tracker::{ResourceUserAllocater, ResourceUserRef, ResourceState};
+use crate::inode_mapping::{PassthroughMapping, GetKey, InodeMapping, Key};
 
 mod resource_tracker;
 mod helper;
+mod inode_mapping;
 
 thread_local! {
     static THREAD_INDEX: Cell<Option<usize>> = const { Cell::new(None) };
@@ -188,15 +190,6 @@ fn stat_to_fuser_stat(fuse_ino: &INodeNo, stat: &stat::FileStat) -> FileAttr {
 }
 
 const LOWER_PATH: &str = "/tmp/lower";
-const MAX_STATIC_FUSE_ENTRIES: u64 = 1000;
-
-trait Key: Clone + Send + Sync + std::fmt::Debug + std::fmt::Display + std::hash::Hash + Eq {}
-
-impl<T> Key for T
-where
-    T: Clone + Send + Sync + std::fmt::Debug
-        + std::fmt::Display + std::hash::Hash + Eq,
-{}
 
 trait Meta: Clone + Send + Sync {}
 
@@ -270,7 +263,7 @@ struct SimpleInodeAccessHandle<K: Clone, M: Clone> {
     meta: M, // This field is inherited to child inodes, when they are resolved.
 }
 
-impl<K: Clone, M: Clone> GetKey for SimpleInodeAccessHandle<K, M> {
+impl<K: Key, M: Clone> GetKey for SimpleInodeAccessHandle<K, M> {
     type KeyType = K;
 
     fn get_key(&self) -> Self::KeyType {
@@ -320,32 +313,6 @@ impl<K: Key + ChildKey, M: Meta> InodeAccessHandle for SimpleInodeAccessHandle<K
     }
 }
 
-struct InodeMappingData<K, T> {
-    key_to_fuse: HashMap<K, INodeNo>,
-    access_handles: HashMap<INodeNo, T>,
-    next_fuse_ino: u64,
-}
-
-struct InodeMapping<K, T>(Mutex<InodeMappingData<K, T>>);
-
-trait PassthroughMapping: Send + Sync + 'static {
-    type InodeAccessHandleType: GetKey;
-    type KeyType;
-
-    fn get_access_handle(&self, inode: &INodeNo) -> Option<Self::InodeAccessHandleType>;
-
-    fn new_ino(&self) -> INodeNo;
-
-    fn insert_access_handle(
-        &self,
-        access_handle: &Self::InodeAccessHandleType,
-        ino: INodeNo,
-    );
-
-    fn get_ino(&self, key: &Self::KeyType) -> Option<INodeNo>;
-
-    fn to_be_deprecated(&self) -> HashMap<ViewId, Arc<View>>;
-}
 
 trait Logger {
     type InodeAccessHandleType: InodeAccessHandle + LowerRepr;
@@ -353,52 +320,12 @@ trait Logger {
     fn log_action(&self, action: Action<Self::InodeAccessHandleType>);
 }
 
+trait ToBeDeprecated {
+    fn to_be_deprecated(&self) -> HashMap<ViewId, Arc<View>>;
+}
+
 trait ChildKey {
     fn child_key(&self, lower_id: LowerInodeId) -> Self;
-}
-
-trait GetKey {
-    type KeyType;
-
-    fn get_key(&self) -> Self::KeyType;
-}
-
-impl<K: Key + ChildKey + 'static + LowerRepr + Clone, AH: GetKey<KeyType = K> + Clone + Send + 'static> PassthroughMapping for InodeMapping<K, AH> {
-    type InodeAccessHandleType = AH;
-    type KeyType = K;
-
-    fn new_ino(&self) -> INodeNo {
-        let mut mapping = self.0.lock().unwrap();
-        let new_fuse_ino = INodeNo(mapping.next_fuse_ino);
-        mapping.next_fuse_ino += 1;
-        new_fuse_ino
-    }
-
-    fn get_ino(&self, key: &K) -> Option<INodeNo> {
-        let mapping = self.0.lock().unwrap();
-        mapping.key_to_fuse.get(key).cloned()
-    }
-
-    fn insert_access_handle(
-        &self,
-        access_handle: &Self::InodeAccessHandleType,
-        ino: INodeNo,
-    ) {
-        let mut mapping = self.0.lock().unwrap();
-        let key = access_handle.get_key();
-
-        mapping.key_to_fuse.insert(key.clone(), ino);
-        mapping.access_handles.insert(ino, access_handle.clone());
-    }
-
-    fn get_access_handle(&self, inode: &INodeNo) -> Option<AH> {
-        let mapping = self.0.lock().unwrap();
-        mapping.access_handles.get(inode).cloned()
-    }
-
-    fn to_be_deprecated(&self) -> HashMap<ViewId, Arc<View>> {
-        HashMap::new()
-    }
 }
 
 impl LowerRepr for MyFsKey {
@@ -446,7 +373,9 @@ impl PassthroughMapping for ViewMapper {
     fn new_ino(&self) -> INodeNo {
         self.inode_mapping.new_ino()
     }
+}
 
+impl ToBeDeprecated for ViewMapper {
     fn to_be_deprecated(&self) -> HashMap<ViewId, Arc<View>> {
         self.views.clone()
     }
@@ -804,7 +733,7 @@ impl std::fmt::Display for MyFsKey {
     }
 }
 
-impl<T: PassthroughMapping<InodeAccessHandleType = AH, KeyType = K> + Logger<InodeAccessHandleType = AH>, AH, K> HelloFS<T>
+impl<T: PassthroughMapping<InodeAccessHandleType = AH, KeyType = K> + Logger<InodeAccessHandleType = AH> + ToBeDeprecated, AH, K> HelloFS<T>
 where
     AH: Clone + GetKey<KeyType = K> + InodeAccessHandle<KeyType = K>,
     K: ChildKey + LowerRepr,
@@ -967,7 +896,7 @@ where
     }
 }
 
-impl<T: PassthroughMapping<InodeAccessHandleType = AH, KeyType = K> + Logger<InodeAccessHandleType = AH>, AH, K> Filesystem for HelloFS<T>
+impl<T: PassthroughMapping<InodeAccessHandleType = AH, KeyType = K> + Logger<InodeAccessHandleType = AH> + ToBeDeprecated, AH, K> Filesystem for HelloFS<T>
 where
     AH: Clone + GetKey<KeyType = K> + InodeAccessHandle<KeyType = K>,
     K: ChildKey + LowerRepr,
@@ -1592,11 +1521,7 @@ fn main() {
 
     let mut resource_user_allocater = ResourceUserAllocater::new();
 
-    let inner_mapping = InodeMapping(Mutex::new(InodeMappingData {
-            key_to_fuse: HashMap::new(),
-            access_handles: HashMap::new(),
-            next_fuse_ino: MAX_STATIC_FUSE_ENTRIES,
-        }));
+    let inner_mapping = InodeMapping::new();
 
     let names = vec!["test", "test2"];
     let views = names.into_iter().map(|id| {
