@@ -44,7 +44,7 @@ use nix::unistd::Uid;
 use nix::unistd::fchownat;
 use nix::unistd::ftruncate;
 
-use crate::basic_types::{LocationAccessHandle, to_location_access};
+use crate::basic_types::Location;
 use crate::inode_mapping::PassthroughMapping;
 use crate::open_files::OpenFiles;
 use crate::helper::maybe_timeornow_to_timespec;
@@ -311,7 +311,7 @@ where
             Err(e) => {
                 self.logger.log_action(
                     Action::Lookup {
-                        location: to_location_access(parent_handle, filename.to_string()),
+                        location: Location { parent: parent_handle, name: filename.to_string() },
                         result: Err(())
                     }
                 );
@@ -324,7 +324,7 @@ where
 
         self.logger.log_action(
             Action::Lookup {
-                location: to_location_access(parent_handle, filename.to_string()),
+                location: Location { parent: parent_handle, name: filename.to_string() },
                 result: Ok(child_access_handle)
             }
         );
@@ -552,8 +552,8 @@ where
             Ok(fd) => fd,
             Err(e) => {
                 self.logger.log_action(Action::Create {
-                    location: LocationAccessHandle {
-                        parent_access_handle: parent_handle,
+                    location: Location {
+                        parent: parent_handle,
                         name: name_as_string
                     },
                     result: Err(e as i32)
@@ -593,8 +593,8 @@ where
 
         self.logger.log_action(
             Action::Create {
-                location: LocationAccessHandle {
-                    parent_access_handle: parent_handle,
+                location: Location {
+                    parent: parent_handle,
                     name: name_as_string
                 },
                 result: Ok(access_handle)
@@ -1024,8 +1024,8 @@ where
             )
         });
 
-        let location_access_handle = LocationAccessHandle {
-            parent_access_handle,
+        let location_access_handle = Location {
+            parent: parent_access_handle,
             name: name.to_str().unwrap().to_string()
         };
 

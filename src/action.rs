@@ -1,7 +1,7 @@
 
 use std::fmt;
 
-use crate::basic_types::LocationAccessHandle;
+use crate::basic_types::Location;
 
 type OkOrErrno = Result<(), i32>;
 type AHOrNothing<AH> = Result<AH, ()>;
@@ -23,17 +23,17 @@ where
     }
 }
 
-impl<AH: LowerRepr> LowerRepr for LocationAccessHandle<AH> {
+impl<AH: LowerRepr> LowerRepr for Location<AH> {
     fn lower_repr(&self) -> String {
-        format!("{}/{}", self.parent_access_handle.lower_repr(), self.name)
+        format!("{}/{}", self.parent.lower_repr(), self.name)
     }
 }
 
 #[derive(Clone)]
 pub enum Action<AH: LowerRepr> {
-    Lookup { location: LocationAccessHandle<AH>, result: AHOrNothing<AH> },
-    Create { location: LocationAccessHandle<AH>, result: AHOrErrno<AH> },
-    Unlink { location: LocationAccessHandle<AH>, result: OkOrErrno },
+    Lookup { location: Location<AH>, result: AHOrNothing<AH> },
+    Create { location: Location<AH>, result: AHOrErrno<AH> },
+    Unlink { location: Location<AH>, result: OkOrErrno },
     Read { file: AH },
     Write { file: AH },
     DirListing { dir: AH },

@@ -199,7 +199,7 @@ impl Logger for MyLogger {
                 ref location,
                 result: Err(_)
             } => {
-                let parent_lower_id = location.parent_access_handle.lower_id.clone();
+                let parent_lower_id = location.parent.lower_id.clone();
                 let access_case = self.with_lookup_state_locked(parent_lower_id, location.name.as_str(), |state| {
                     state.access(view.resource_user)
                 });
@@ -210,7 +210,7 @@ impl Logger for MyLogger {
                 ref location,
                 result: Ok(ref file)
             } => {
-                let parent_lower_id = location.parent_access_handle.lower_id.clone();
+                let parent_lower_id = location.parent.lower_id.clone();
                 let lookup_claim_case = self.with_lookup_state_locked(parent_lower_id, location.name.as_str(), |state| {
                     state.claim(view.resource_user)
                 });
@@ -228,7 +228,7 @@ impl Logger for MyLogger {
                 ref location,
                 result: Ok(())
             } => {
-                let parent_lower_id = location.parent_access_handle.lower_id.clone();
+                let parent_lower_id = location.parent.lower_id.clone();
                 let claim_result = self.with_lookup_state_locked(parent_lower_id, location.name.as_str(), |state| {
                     state.claim(view.resource_user)
                 });
@@ -344,9 +344,9 @@ trait GetView {
 impl<AH: LowerRepr + GetView> GetView for Action<AH> {
     fn get_view(&self) -> Arc<View> {
         let action_handle = match self {
-            Action::Lookup { location, .. } => &location.parent_access_handle,
-            Action::Create { location, .. } => &location.parent_access_handle,
-            Action::Unlink { location, .. } => &location.parent_access_handle,
+            Action::Lookup { location, .. } => &location.parent,
+            Action::Create { location, .. } => &location.parent,
+            Action::Unlink { location, .. } => &location.parent,
             Action::Read { file } => file,
             Action::Write { file } => file,
             Action::DirListing { dir } => dir,
