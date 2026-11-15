@@ -232,11 +232,12 @@ pub trait InodeAccessHandle: Sized {
 }
 
 
-pub struct HelloFS<T: PassthroughMapping> {
+pub struct HelloFS<T: PassthroughMapping, L: Logger> {
     reads_per_thread: Vec<AtomicU64>,
     next_thread_index: AtomicUsize,
 
     inode_mapping: T,
+    logger: L,
 
     open_files: OpenFiles,
 
@@ -247,16 +248,16 @@ pub struct HelloFS<T: PassthroughMapping> {
 
 impl<
     T: PassthroughMapping<InodeAccessHandleType = AH, KeyType = K>
-        + Logger<InodeAccessHandleType = AH>
         + ToBeDeprecated,
+    L: Logger<InodeAccessHandleType = AH>,
     AH,
     K
-> HelloFS<T>
+> HelloFS<T, L>
 where
     AH: Clone + GetKey<KeyType = K> + InodeAccessHandle<KeyType = K> + LowerRepr,
     K: LowerRepr + ChildKey,
 {
-    pub fn new(n_threads: usize, inode_mapping: T, allow_foreign_access: bool) -> Self {
+    pub fn new(n_threads: usize, inode_mapping: T, allow_foreign_access: bool, logger: L) -> Self {
         HelloFS {
             reads_per_thread: (0..n_threads)
                 .map(|_| AtomicU64::new(0))
@@ -264,6 +265,7 @@ where
             next_thread_index: AtomicUsize::new(0),
 
             inode_mapping: inode_mapping,
+            logger: logger,
 
             open_files: OpenFiles::new(),
 
@@ -307,7 +309,7 @@ where
         let child_access_handle = match parent_handle.open_child_access_handle(lower_id, filename) {
             Ok(child_access_handle) => child_access_handle,
             Err(e) => {
-                self.inode_mapping.log_action(
+                self.logger.log_action(
                     Action::Lookup {
                         location: to_location_access(parent_handle, filename.to_string()),
                         result: Err(())
@@ -320,7 +322,7 @@ where
         let ino = self.inode_mapping.new_ino();
         self.inode_mapping.insert_access_handle(&child_access_handle, ino);
 
-        self.inode_mapping.log_action(
+        self.logger.log_action(
             Action::Lookup {
                 location: to_location_access(parent_handle, filename.to_string()),
                 result: Ok(child_access_handle)
@@ -397,7 +399,7 @@ where
             offset_of_next_entry += 1;
         }
 
-        self.inode_mapping.log_action(Action::DirListing { dir: access_handle });
+        self.logger.log_action(Action::DirListing { dir: access_handle });
 
         reply.ok();
     }
@@ -433,11 +435,11 @@ where
 
 impl<
     T: PassthroughMapping<InodeAccessHandleType = AH, KeyType = K>
-        + Logger<InodeAccessHandleType = AH>
         + ToBeDeprecated,
+    L: Logger<InodeAccessHandleType = AH> + Send + Sync + 'static,
     AH,
-    K
-> Filesystem for HelloFS<T>
+    K,
+> Filesystem for HelloFS<T, L>
 where
     AH: Clone + GetKey<KeyType = K> + InodeAccessHandle<KeyType = K> + LowerRepr,
     K: LowerRepr + ChildKey,
@@ -549,7 +551,7 @@ where
         let fd = match openat_result {
             Ok(fd) => fd,
             Err(e) => {
-                self.inode_mapping.log_action(Action::Create {
+                self.logger.log_action(Action::Create {
                     location: LocationAccessHandle {
                         parent_access_handle: parent_handle,
                         name: name_as_string
@@ -589,7 +591,7 @@ where
 
         let fh = self.open_files.insert(fd);
 
-        self.inode_mapping.log_action(
+        self.logger.log_action(
             Action::Create {
                 location: LocationAccessHandle {
                     parent_access_handle: parent_handle,
@@ -792,7 +794,7 @@ where
             }
         };
 
-        self.inode_mapping.log_action(
+        self.logger.log_action(
             Action::SetAttributes { file: access_handle }
         );
 
@@ -904,7 +906,7 @@ where
                 let res = nix::sys::uio::pread(
                     fd.as_fd(), &mut buf, offset as i64);
 
-                self.inode_mapping.log_action(Action::Read { file: access_handle });
+                self.logger.log_action(Action::Read { file: access_handle });
 
                 match res {
                     Ok(n) => {
@@ -955,7 +957,7 @@ where
             Ok(n) => {
                 reply.written(n as u32);
 
-                self.inode_mapping.log_action(Action::Write { file: access_handle });
+                self.logger.log_action(Action::Write { file: access_handle });
             }
             Err(e) => {
                 println!("write: Failed to pwrite: {}", e);
@@ -1029,7 +1031,7 @@ where
 
         match result {
             Ok(()) => {
-                self.inode_mapping.log_action(
+                self.logger.log_action(
                     Action::Unlink {
                         location: location_access_handle,
                         result: Ok(())
@@ -1038,7 +1040,7 @@ where
                 reply.ok();
             },
             Err(errno) => {
-                self.inode_mapping.log_action(
+                self.logger.log_action(
                     Action::Unlink {
                         location: location_access_handle,
                         result: Err(errno as i32)

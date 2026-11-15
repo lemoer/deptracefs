@@ -139,9 +139,6 @@ impl<T: Clone> GetView for SimpleInodeAccessHandle<T, Arc<View>> {
 struct ViewMapper {
     inode_mapping: InodeMapping<MyFsKey, SimpleInodeAccessHandle<MyFsKey, Arc<View>>>,
     views: HashMap<ViewId, Arc<View>>,
-
-    ino_tracker: Mutex<HashMap<LowerInodeId, ResourceState>>,
-    lookup_tracker: Mutex<HashMap<LowerLookup, ResourceState>>,
 }
 
 impl PassthroughMapping for ViewMapper {
@@ -176,7 +173,12 @@ impl ToBeDeprecated for ViewMapper {
     }
 }
 
-impl Logger for ViewMapper {
+struct MyLogger {
+    ino_tracker: Mutex<HashMap<LowerInodeId, ResourceState>>,
+    lookup_tracker: Mutex<HashMap<LowerLookup, ResourceState>>,
+}
+
+impl Logger for MyLogger {
     type InodeAccessHandleType = SimpleInodeAccessHandle<MyFsKey, Arc<View>>;
     fn log_action(&self, action: Action<Self::InodeAccessHandleType>) {
         let view_arc = action.get_view();
@@ -251,7 +253,7 @@ impl Logger for ViewMapper {
     }
 }
 
-impl ViewMapper {
+impl MyLogger {
     fn with_ino_state_locked<F, R>(&self, lower_id: LowerInodeId, f: F) -> R
     where F: FnOnce(&mut ResourceState) -> R {
         let mut guard = self.ino_tracker.lock().unwrap();
@@ -441,9 +443,10 @@ fn main() {
 
     let inode_mapping = ViewMapper {
         inode_mapping: inner_mapping,
-
         views: views,
+    };
 
+    let logger = MyLogger {
         ino_tracker: Mutex::new(HashMap::new()),
         lookup_tracker: Mutex::new(HashMap::new()),
     };
@@ -452,6 +455,7 @@ fn main() {
         args.common_args.n_threads,
         inode_mapping,
         args.common_args.allow_foreign_access,
+        logger,
     );
 
     fuser::mount(fs, &args.common_args.mount_point, &cfg).unwrap();
