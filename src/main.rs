@@ -22,7 +22,7 @@ use crate::resource_tracker::ClaimCase;
 use crate::resource_tracker::JustClaimedReason;
 use crate::resource_tracker::LastUse;
 use crate::resource_tracker::{ResourceUserAllocater, ResourceUserRef, ResourceState};
-use crate::inode_mapping::{PassthroughMapping, GetKey, InodeMapping, Key};
+use crate::inode_mapping::{PassthroughMapping, GetKey, InodeMapping};
 use crate::fs::{LowerInodeId, InodeAccessHandle, ToBeDeprecated, Logger, HelloFS, ChildKey};
 use crate::action::{Action, LowerRepr};
 
@@ -51,51 +51,42 @@ struct LowerLookup {
 
 const LOWER_PATH: &str = "/tmp/lower";
 
-trait Meta: Clone + Send + Sync {}
-
-impl<T> Meta for T
-where
-    T: Clone + Send + Sync,
-{}
-
 #[derive(Clone)]
-struct SimpleInodeAccessHandle<K: Clone, M: Clone> {
+struct SimpleInodeAccessHandle {
     fd: Arc<Mutex<OwnedFd>>,
-    key: K,
-    meta: M, // This field is inherited to child inodes, when they are resolved.
+    lower_id: LowerInodeId,
+    view: Arc<View>,
 }
 
-impl<K: Clone, M: Clone> SimpleInodeAccessHandle<K, M> {
-    fn get_meta(&self) -> M {
-        self.meta.clone()
-    }
-
-    fn new(key: K, fd: OwnedFd, meta: M) -> Self {
+impl SimpleInodeAccessHandle {
+    fn new(lower_id: LowerInodeId, fd: OwnedFd, view: Arc<View>) -> Self {
         Self {
             fd: Arc::new(Mutex::new(fd)),
-            key,
-            meta: meta,
+            lower_id: lower_id,
+            view: view
         }
     }
 }
 
-impl<K: Key, M: Clone> GetKey for SimpleInodeAccessHandle<K, M> {
-    type KeyType = K;
+impl GetKey for SimpleInodeAccessHandle {
+    type KeyType = MyFsKey;
 
     fn get_key(&self) -> Self::KeyType {
-        self.key.clone()
+        MyFsKey {
+            lower_id: self.lower_id.clone(),
+            view_id: self.view.id.clone()
+        }
     }
 }
 
-
-impl<K: Key + LowerRepr, M: Clone> LowerRepr for SimpleInodeAccessHandle<K, M> {
+impl LowerRepr for SimpleInodeAccessHandle {
     fn lower_repr(&self) -> String {
-        self.get_key().lower_repr()
+        format!("{}", self.lower_id)
     }
 }
 
-impl<K: Key + ChildKey, M: Meta> InodeAccessHandle for SimpleInodeAccessHandle<K, M> {
-    type KeyType = K;
+impl InodeAccessHandle for SimpleInodeAccessHandle {
+    type KeyType = MyFsKey;
 
     fn fd_access(&self) -> Arc<Mutex<OwnedFd>> {
         self.fd.clone()
@@ -117,8 +108,8 @@ impl<K: Key + ChildKey, M: Meta> InodeAccessHandle for SimpleInodeAccessHandle<K
 
         Ok(Self {
             fd: Arc::new(Mutex::new(fd)),
-            key: self.get_key().child_key(lower_id),
-            meta: self.get_meta(),
+            lower_id: lower_id,
+            view: self.view.clone(),
         })
     }
 }
@@ -130,19 +121,19 @@ impl LowerRepr for MyFsKey {
     }
 }
 
-impl<T: Clone> GetView for SimpleInodeAccessHandle<T, Arc<View>> {
+impl GetView for SimpleInodeAccessHandle {
     fn get_view(&self) -> Arc<View> {
-        self.meta.clone()
+        self.view.clone()
     }
 }
 
 struct ViewMapper {
-    inode_mapping: InodeMapping<MyFsKey, SimpleInodeAccessHandle<MyFsKey, Arc<View>>>,
+    inode_mapping: InodeMapping<MyFsKey, SimpleInodeAccessHandle>,
     views: HashMap<ViewId, Arc<View>>,
 }
 
 impl PassthroughMapping for ViewMapper {
-    type InodeAccessHandleType = SimpleInodeAccessHandle<MyFsKey, Arc<View>>;
+    type InodeAccessHandleType = SimpleInodeAccessHandle;
     type KeyType = MyFsKey;
 
     fn get_access_handle(&self, inode: &INodeNo) -> Option<Self::InodeAccessHandleType> {
@@ -179,7 +170,7 @@ struct MyLogger {
 }
 
 impl Logger for MyLogger {
-    type InodeAccessHandleType = SimpleInodeAccessHandle<MyFsKey, Arc<View>>;
+    type InodeAccessHandleType = SimpleInodeAccessHandle;
     fn log_action(&self, action: Action<Self::InodeAccessHandleType>) {
         let view_arc = action.get_view();
         let view = view_arc.as_ref();
@@ -187,7 +178,7 @@ impl Logger for MyLogger {
         match action {
             Action::Read { ref file }
             | Action::DirListing { dir: ref file } => {
-                let lower_id = file.get_key().lower_id;
+                let lower_id = file.lower_id.clone();
                 let access_case = self.with_ino_state_locked(lower_id, |state| {
                     state.access(view.resource_user)
                 });
@@ -196,7 +187,7 @@ impl Logger for MyLogger {
             }
             Action::Write { ref file }
             | Action::SetAttributes { ref file } => {
-                let lower_id = file.get_key().lower_id;
+                let lower_id = file.lower_id.clone();
                 let claim_case = self.with_ino_state_locked(lower_id, |state| {
                     state.claim(view.resource_user)
                 });
@@ -210,7 +201,7 @@ impl Logger for MyLogger {
                 ref location,
                 result: Err(_)
             } => {
-                let parent_lower_id = location.parent_access_handle.get_key().lower_id;
+                let parent_lower_id = location.parent_access_handle.lower_id.clone();
                 let access_case = self.with_lookup_state_locked(parent_lower_id, location.name.as_str(), |state| {
                     state.access(view.resource_user)
                 });
@@ -221,14 +212,14 @@ impl Logger for MyLogger {
                 ref location,
                 result: Ok(ref file)
             } => {
-                let parent_lower_id = location.parent_access_handle.get_key().lower_id;
+                let parent_lower_id = location.parent_access_handle.lower_id.clone();
                 let lookup_claim_case = self.with_lookup_state_locked(parent_lower_id, location.name.as_str(), |state| {
                     state.claim(view.resource_user)
                 });
 
                 self.log_claim(view, lookup_claim_case, action.clone(), "LKP: ");
 
-                let lower_id = file.get_key().lower_id;
+                let lower_id = file.lower_id.clone();
                 let ino_claim_case = self.with_ino_state_locked(lower_id, |state| {
                     state.claim(view.resource_user)
                 });
@@ -239,7 +230,7 @@ impl Logger for MyLogger {
                 ref location,
                 result: Ok(())
             } => {
-                let parent_lower_id = location.parent_access_handle.get_key().lower_id;
+                let parent_lower_id = location.parent_access_handle.lower_id.clone();
                 let claim_result = self.with_lookup_state_locked(parent_lower_id, location.name.as_str(), |state| {
                     state.claim(view.resource_user)
                 });
@@ -281,7 +272,7 @@ impl MyLogger {
         f(resource_state)
     }
 
-    fn log_claim(&self, view: &View, claim_case: ClaimCase, action: Action<SimpleInodeAccessHandle<MyFsKey, Arc<View>>>, prefix: &str) {
+    fn log_claim(&self, view: &View, claim_case: ClaimCase, action: Action<SimpleInodeAccessHandle>, prefix: &str) {
         match claim_case {
             ClaimCase::AlreadyClaimed => { /* skip */ }
             ClaimCase::JustClaimed { reason, .. } => {
@@ -305,7 +296,7 @@ impl MyLogger {
         }
     }
 
-    fn log_access(&self, view: &View, access_case: AccessCase, action: Action<SimpleInodeAccessHandle<MyFsKey, Arc<View>>>, prefix: &str) {
+    fn log_access(&self, view: &View, access_case: AccessCase, action: Action<SimpleInodeAccessHandle>, prefix: &str) {
         match access_case {
             AccessCase::AccessOther { last_use: LastUse::InRecentRevision, .. } => {
                 /* skip */
@@ -336,12 +327,12 @@ struct View {
     main_ino: INodeNo,
     id: ViewId,
 
-    actions: boxcar::Vec<Arc<Action<SimpleInodeAccessHandle<MyFsKey, Arc<View>>>>>,
+    actions: boxcar::Vec<Arc<Action<SimpleInodeAccessHandle>>>,
     resource_user: ResourceUserRef,
 }
 
 impl View {
-    fn consume_action(&self, action: Action<SimpleInodeAccessHandle<MyFsKey, Arc<View>>>) {
+    fn consume_action(&self, action: Action<SimpleInodeAccessHandle>) {
         println!("View {} -> Action: {}", self.id, action);
 
         self.actions.push(Arc::new(action));
@@ -416,7 +407,6 @@ fn main() {
         ).unwrap();
         let stat = nix::sys::stat::fstat(&lower_fd)
             .expect(&format!("Could not stat lower path {}", LOWER_PATH));
-        let view_id = id.to_string();
         let lower_id = LowerInodeId::from_stat_result(&stat);
 
         // Inode mapping for the root directory of the lower filesystem
@@ -431,10 +421,11 @@ fn main() {
             }
         );
 
-        let access_handle = SimpleInodeAccessHandle::new(MyFsKey {
-                lower_id: lower_id,
-                view_id: view_id.clone(),
-        }, lower_fd, test_view.clone());
+        let access_handle = SimpleInodeAccessHandle::new(
+            lower_id,
+            lower_fd,
+            test_view.clone()
+        );
 
         inner_mapping.insert_access_handle(&access_handle, main_ino);
 
