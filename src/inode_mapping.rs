@@ -2,6 +2,8 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use fuser::INodeNo;
 
+use crate::file_handler::FileHandler;
+
 const MAX_STATIC_FUSE_ENTRIES: u64 = 1000;
 
 pub trait BackRef: Clone + Send + Sync + std::fmt::Debug + std::fmt::Display + std::hash::Hash + Eq {}
@@ -24,7 +26,7 @@ struct InodeMappingData<B, T> {
 
 impl<
     B: 'static + BackRef,
-    AH: MayHaveBackRef<B> + Clone + Send + 'static
+    AH: MayHaveBackRef<B> + Clone + Send + 'static + FileHandler
 > PassthroughMapping for InodeMapping<B, AH> {
     type InodeAccessHandleType = AH;
     type BackRefType = B;
@@ -54,9 +56,13 @@ impl<
         mapping.access_handles.insert(ino, access_handle.clone());
     }
 
-    fn get_access_handle(&self, inode: &INodeNo) -> Option<AH> {
+    fn get_access_handle(&self, inode: &INodeNo) -> Option<Box<dyn FileHandler>> {
         let mapping = self.0.lock().unwrap();
-        mapping.access_handles.get(inode).cloned()
+        mapping
+            .access_handles
+            .get(inode)
+            .cloned()
+            .map(|handle| Box::new(handle) as Box<dyn FileHandler>)
     }
 }
 
@@ -79,7 +85,7 @@ pub trait PassthroughMapping: Send + Sync + 'static {
     type InodeAccessHandleType: MayHaveBackRef<Self::BackRefType>;
     type BackRefType: BackRef;
 
-    fn get_access_handle(&self, inode: &INodeNo) -> Option<Self::InodeAccessHandleType>;
+    fn get_access_handle(&self, inode: &INodeNo) -> Option<Box<dyn FileHandler>>;
 
     fn new_ino(&self) -> INodeNo;
 

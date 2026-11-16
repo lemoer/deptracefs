@@ -346,10 +346,7 @@ where
                             "Main dir inode should always have file info."
                         );
 
-                        let stat_result
-                            = access_handle.with_path_fd(|fd| {
-                            nix::sys::stat::fstat(fd)
-                        });
+                        let stat_result = access_handle.stat();
 
                         let Ok(stat) = stat_result else {
                             reply.error(Errno::ENOENT);

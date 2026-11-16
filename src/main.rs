@@ -679,6 +679,12 @@ impl FileHandler for SimpleInodeAccessHandle {
         let fuser_stat = stat_to_fuser_stat(&ino, &stat_result);
         reply.attr(&TTL, &fuser_stat);
     }
+
+    fn stat(&self) -> Result<libc::stat, nix::errno::Errno> {
+        self.with_path_fd(|fd| {
+            nix::sys::stat::fstat(fd)
+        })
+    }
 }
 
 struct ViewMapper {
@@ -692,7 +698,7 @@ impl PassthroughMapping for Arc<Mutex<ViewMapper>> {
     type InodeAccessHandleType = SimpleInodeAccessHandle;
     type BackRefType = MyFsKey;
 
-    fn get_access_handle(&self, inode: &INodeNo) -> Option<Self::InodeAccessHandleType> {
+    fn get_access_handle(&self, inode: &INodeNo) -> Option<Box<dyn FileHandler>> {
         self.lock().unwrap().inode_mapping.get_access_handle(inode)
     }
 
@@ -841,7 +847,6 @@ fn main() {
             am_logger.clone(),
             am_mapping.clone(),
             open_files.clone(),
-
         );
 
         inner_mapping.insert_access_handle(&access_handle, main_ino);
