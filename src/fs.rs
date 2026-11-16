@@ -695,47 +695,24 @@ where
     fn write(
         &self,
         req: &Request,
-        _ino: INodeNo,
+        ino: INodeNo,
         fh: FileHandle,
         offset: u64,
         data: &[u8],
-        _write_flags: WriteFlags,
-        _open_flags: OpenFlags,
-        _lock_owner: Option<LockOwner>,
+        write_flags: WriteFlags,
+        open_flags: OpenFlags,
+        lock_owner: Option<LockOwner>,
         reply: fuser::ReplyWrite,
     ) {
-        self.assert_same_rights(req, _ino);
+        self.assert_same_rights(req, ino);
 
-        let Some(access_handle) = self.inode_mapping.get_access_handle(&_ino) else {
+        let Some(access_handle) = self.inode_mapping.get_access_handle(&ino) else {
             // Static files are read-only, so we don't allow writes to them
             reply.error(Errno::EPERM);
             return;
         };
 
-        let open_files = self.open_files.clone();
-        let maybe_fd = open_files.lock().unwrap().get(fh);
-
-        let Some(fd) = maybe_fd else {
-            println!("write: File handle {} not found in open files.", fh.0);
-            reply.error(Errno::EBADF);
-            return;
-        };
-
-        // write the data from the buffer
-        let res = nix::sys::uio::pwrite(
-            fd.as_fd(), data, offset as i64);
-
-        match res {
-            Ok(n) => {
-                reply.written(n as u32);
-
-                self.logger.log_action(Action::Write { file: access_handle });
-            }
-            Err(e) => {
-                println!("write: Failed to pwrite: {}", e);
-                reply.error(Errno::from_i32(e as i32));
-            }
-        }
+        access_handle.write(req, fh, offset, data, write_flags, open_flags, lock_owner, reply);
     }
 
     fn readdir(

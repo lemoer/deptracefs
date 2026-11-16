@@ -470,6 +470,43 @@ impl FileHandler for SimpleInodeAccessHandle {
         }
     }
 
+    fn write(
+        &self,
+        _req: &Request,
+        fh: fuser::FileHandle,
+        offset: u64,
+        data: &[u8],
+        _write_flags: fuser::WriteFlags, // TODO: incorporate
+        _open_flags: fuser::OpenFlags,
+        _lock_owner: Option<fuser::LockOwner>,
+        reply: fuser::ReplyWrite,
+    ) {
+        let open_files = self.open_files.clone();
+        let maybe_fd = open_files.lock().unwrap().get(fh);
+
+        let Some(fd) = maybe_fd else {
+            println!("write: File handle {} not found in open files.", fh.0);
+            reply.error(Errno::EBADF);
+            return;
+        };
+
+        // write the data from the buffer
+        let res = nix::sys::uio::pwrite(
+            fd.as_fd(), data, offset as i64);
+
+        match res {
+            Ok(n) => {
+                reply.written(n as u32);
+
+                self.logger.log_action(Action::Write { file: self.clone() });
+            }
+            Err(e) => {
+                println!("write: Failed to pwrite: {}", e);
+                reply.error(Errno::from_i32(e as i32));
+            }
+        }
+    }
+
 }
 
 struct ViewMapper {

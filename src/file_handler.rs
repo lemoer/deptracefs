@@ -1,4 +1,4 @@
-use fuser::{INodeNo, LockOwner, OpenFlags, ReplyData, ReplyEmpty, ReplyEntry, Request};
+use fuser::{INodeNo, LockOwner, OpenFlags, ReplyData, ReplyEmpty, ReplyEntry, Request, WriteFlags};
 use std::ffi::OsStr;
 use fuser::{FileHandle, ReplyDirectory};
 use fuser::Errno;
@@ -64,6 +64,20 @@ pub trait FileHandler {
         _flags: OpenFlags,
         _lock_owner: Option<LockOwner>,
         reply: ReplyData,
+    ) {
+        reply.error(Errno::ENOSYS);
+    }
+
+    fn write(
+        &self,
+        _req: &Request,
+        _fh: FileHandle,
+        _offset: u64,
+        _data: &[u8],
+        _write_flags: WriteFlags,
+        _open_flags: OpenFlags,
+        _lock_owner: Option<LockOwner>,
+        reply: fuser::ReplyWrite,
     ) {
         reply.error(Errno::ENOSYS);
     }
