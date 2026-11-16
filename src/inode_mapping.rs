@@ -1,8 +1,6 @@
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use fuser::INodeNo;
-
-use crate::file_handler::FileHandler;
 
 const MAX_STATIC_FUSE_ENTRIES: u64 = 1000;
 
@@ -18,6 +16,16 @@ pub trait MayHaveBackRef<B: BackRef> {
     fn get_back_ref(&self) -> Option<B>;
 }
 
+impl<B, T> MayHaveBackRef<B> for Arc<T>
+where
+    B: BackRef,
+    T: MayHaveBackRef<B> + ?Sized,
+{
+    fn get_back_ref(&self) -> Option<B> {
+        (**self).get_back_ref()
+    }
+}
+
 struct InodeMappingData<B, T> {
     back_refs: HashMap<B, INodeNo>,
     access_handles: HashMap<INodeNo, T>,
@@ -26,7 +34,7 @@ struct InodeMappingData<B, T> {
 
 impl<
     B: 'static + BackRef,
-    AH: MayHaveBackRef<B> + Clone + Send + 'static + FileHandler
+    AH: MayHaveBackRef<B> + Clone + Send + 'static
 > PassthroughMapping for InodeMapping<B, AH> {
     type InodeAccessHandleType = AH;
     type BackRefType = B;
@@ -45,7 +53,7 @@ impl<
 
     fn insert_access_handle(
         &self,
-        access_handle: &Self::InodeAccessHandleType,
+        access_handle: Self::InodeAccessHandleType,
         ino: INodeNo,
     ) {
         let mut mapping = self.0.lock().unwrap();
@@ -53,16 +61,16 @@ impl<
         if let Some(key) = access_handle.get_back_ref() {
             mapping.back_refs.insert(key, ino);
         }
-        mapping.access_handles.insert(ino, access_handle.clone());
+        mapping.access_handles.insert(ino, access_handle);
     }
 
-    fn get_access_handle(&self, inode: &INodeNo) -> Option<Box<dyn FileHandler>> {
+    fn get_access_handle(&self, inode: &INodeNo) -> Option<AH> {
         let mapping = self.0.lock().unwrap();
         mapping
             .access_handles
             .get(inode)
             .cloned()
-            .map(|handle| Box::new(handle) as Box<dyn FileHandler>)
+            .map(|handle| handle)
     }
 }
 
@@ -85,13 +93,13 @@ pub trait PassthroughMapping: Send + Sync + 'static {
     type InodeAccessHandleType: MayHaveBackRef<Self::BackRefType>;
     type BackRefType: BackRef;
 
-    fn get_access_handle(&self, inode: &INodeNo) -> Option<Box<dyn FileHandler>>;
+    fn get_access_handle(&self, inode: &INodeNo) -> Option<Self::InodeAccessHandleType>;
 
     fn new_ino(&self) -> INodeNo;
 
     fn insert_access_handle(
         &self,
-        access_handle: &Self::InodeAccessHandleType,
+        access_handle: Self::InodeAccessHandleType,
         ino: INodeNo,
     );
 

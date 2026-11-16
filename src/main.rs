@@ -7,8 +7,10 @@ use std::sync::Arc;
 use std::sync::Mutex;
 
 use std::collections::HashMap;
+use std::time::UNIX_EPOCH;
 
 use clap::Parser;
+use fuser::FileAttr;
 use fuser::FileHandle;
 use fuser::FileType;
 use fuser::FopenFlags;
@@ -36,10 +38,11 @@ use crate::fs::TTL;
 use crate::fs::stat_to_fuser_kind;
 use crate::fs::stat_to_fuser_stat;
 use crate::helper::maybe_timeornow_to_timespec;
+use crate::inode_mapping::BackRef;
 use crate::open_files::OpenFiles;
 use crate::resource_tracker::{ResourceUserAllocater, ResourceUserRef};
 use crate::inode_mapping::{PassthroughMapping, MayHaveBackRef, InodeMapping};
-use crate::fs::{LowerInodeId, InodeAccessHandle, ToBeDeprecated, Logger, HelloFS, ChildBackRef};
+use crate::fs::{LowerInodeId, InodeAccessHandle, Logger, HelloFS, ChildBackRef};
 use crate::action::{Action, LowerRepr};
 use crate::file_handler::FileHandler;
 use crate::logger::MyLogger;
@@ -76,18 +79,46 @@ struct LowerLookup {
 
 const LOWER_PATH: &str = "/tmp/lower";
 
+const HELLO_DIR_ATTR: FileAttr = FileAttr {
+    ino: INodeNo::ROOT,
+    size: 0,
+    blocks: 0,
+    atime: UNIX_EPOCH, // 1970-01-01 00:00:00
+    mtime: UNIX_EPOCH,
+    ctime: UNIX_EPOCH,
+    crtime: UNIX_EPOCH,
+    kind: FileType::Directory,
+    perm: 0o755,
+    nlink: 2,
+    uid: 501,
+    gid: 20,
+    rdev: 0,
+    flags: 0,
+    blksize: 512,
+};
+
+
+type ViewMapper = InodeMapping<MyFsKey, Arc<dyn MyHandler>>;
+
 #[derive(Clone)]
 pub struct SimpleInodeAccessHandle {
     fd: Arc<Mutex<OwnedFd>>,
     lower_id: LowerInodeId,
     view: Arc<View>,
     logger: Arc<Mutex<MyLogger>>,
-    inode_mapping: Arc<Mutex<ViewMapper>>,
+    inode_mapping: Arc<ViewMapper>,
     open_files: Arc<Mutex<OpenFiles>>
 }
 
 impl SimpleInodeAccessHandle {
-    fn new(lower_id: LowerInodeId, fd: OwnedFd, view: Arc<View>, logger: Arc<Mutex<MyLogger>>, inode_mapping: Arc<Mutex<ViewMapper>>, open_files: Arc<Mutex<OpenFiles>>) -> Self {
+    fn new(
+        lower_id: LowerInodeId,
+        fd: OwnedFd,
+        view: Arc<View>,
+        logger: Arc<Mutex<MyLogger>>,
+        inode_mapping: Arc<ViewMapper>,
+        open_files: Arc<Mutex<OpenFiles>>
+    ) -> Self {
         Self {
             fd: Arc::new(Mutex::new(fd)),
             lower_id: lower_id,
@@ -185,8 +216,10 @@ impl SimpleInodeAccessHandle {
             }
         };
 
+        let child_access_handle_arc = Arc::new(child_access_handle.clone());
+
         let ino = self.inode_mapping.new_ino();
-        self.inode_mapping.insert_access_handle(&child_access_handle, ino);
+        self.inode_mapping.insert_access_handle(child_access_handle_arc, ino);
 
         self.logger.log_action(
             Action::Lookup {
@@ -197,7 +230,20 @@ impl SimpleInodeAccessHandle {
 
         Ok((ino, stat_result))
     }
+
+    fn get_attr_handler(&self) -> SimpleInodeAccessHandleGetAttr {
+        SimpleInodeAccessHandleGetAttr {
+            fd: self.fd.clone(),
+        }
+    }
 }
+
+trait MyHandler: FileHandler + MayHaveBackRef<MyFsKey> {}
+
+impl<T> MyHandler for T
+where
+    T: FileHandler + MayHaveBackRef<MyFsKey>,
+{}
 
 impl FileHandler for SimpleInodeAccessHandle {
 
@@ -354,8 +400,10 @@ impl FileHandler for SimpleInodeAccessHandle {
             }
         };
 
+        let access_handle_arc = Arc::new(access_handle.clone());
+
         let ino = self.inode_mapping.new_ino();
-        self.inode_mapping.insert_access_handle(&access_handle, ino);
+        self.inode_mapping.insert_access_handle(access_handle_arc, ino);
 
         let open_files = self.open_files.clone();
         let fh = open_files.lock().unwrap().insert(fd);
@@ -679,55 +727,143 @@ impl FileHandler for SimpleInodeAccessHandle {
         let fuser_stat = stat_to_fuser_stat(&ino, &stat_result);
         reply.attr(&TTL, &fuser_stat);
     }
+}
 
-    fn stat(&self) -> Result<libc::stat, nix::errno::Errno> {
-        self.with_path_fd(|fd| {
-            nix::sys::stat::fstat(fd)
-        })
+struct SimpleInodeAccessHandleGetAttr {
+    fd: Arc<Mutex<OwnedFd>>
+}
+
+impl GetAttr for SimpleInodeAccessHandleGetAttr {
+    fn get_attr(&self, ino: INodeNo) -> Result<FileAttr, Errno> {
+        let fd = self.fd.lock().unwrap();
+        let stat_result = nix::sys::stat::fstat(&*fd);
+        let stat = match stat_result {
+            Ok(stat) => stat,
+            Err(_) => {
+                // TODO: pass error code?
+                return Err(Errno::ENOENT);
+            }
+        };
+
+        let fuser_stat = stat_to_fuser_stat(
+            &ino, &stat);
+
+        Ok(fuser_stat)
     }
 }
 
-struct ViewMapper {
-    inode_mapping: InodeMapping<MyFsKey, SimpleInodeAccessHandle>,
-    views: HashMap<ViewId, Arc<View>>,
+trait GetAttr: Send + Sync {
+    fn get_attr(&self, ino: INodeNo) -> Result<FileAttr, Errno>;
 }
 
-type AMV = Arc<Mutex<ViewMapper>>;
+struct DirEntry {
+    ino: INodeNo,
+    handler: Box<dyn GetAttr>,
+}
 
-impl PassthroughMapping for Arc<Mutex<ViewMapper>> {
-    type InodeAccessHandleType = SimpleInodeAccessHandle;
-    type BackRefType = MyFsKey;
+struct StaticDir {
+    attr: FileAttr,
+    entries: HashMap<String, DirEntry>
+}
 
-    fn get_access_handle(&self, inode: &INodeNo) -> Option<Box<dyn FileHandler>> {
-        self.lock().unwrap().inode_mapping.get_access_handle(inode)
+impl StaticDir {
+    fn new(
+        parent_ino: INodeNo,
+        attr: FileAttr,
+        entries: HashMap<String, DirEntry>,
+        parent_handler: Box<dyn GetAttr>
+    ) -> Arc<Self> {
+        let mut s= Self {
+            attr,
+            entries,
+        };
+
+        s.entries.insert(".".to_string(), DirEntry {
+            ino: attr.ino, handler: Box::new(attr) });
+        s.entries.insert("..".to_string(), DirEntry {
+            ino: parent_ino, handler: parent_handler });
+
+        Arc::new(s)
     }
+}
 
-    fn back_ref(&self, key: &<Self::InodeAccessHandleType as InodeAccessHandle>::BackRefType) -> Option<INodeNo> {
-        self.lock().unwrap().inode_mapping.back_ref(key)
+impl GetAttr for FileAttr {
+    fn get_attr(&self, _ino: INodeNo) -> Result<FileAttr, Errno> {
+        Ok(*self)
     }
+}
 
-    fn insert_access_handle(
+impl FileHandler for StaticDir {
+    fn lookup_child(
         &self,
-        access_handle: &Self::InodeAccessHandleType,
-        ino: INodeNo,
-    )
-    {
-        self.lock().unwrap().inode_mapping.insert_access_handle(access_handle, ino)
+        _req: &Request,
+        name: &OsStr,
+        reply: ReplyEntry
+    ) {
+        let name_str = name.to_string_lossy();
+        let maybe_entry = self.entries.get(&name_str.to_string());
+
+        let Some(entry) = maybe_entry else {
+            reply.error(Errno::ENOENT);
+            return;
+        };
+
+        let fuser_stat = match entry.handler.get_attr(entry.ino) {
+            Ok(attr) => attr,
+            Err(e) => {
+                reply.error(e);
+                return;
+            }
+        };
+
+        reply.entry(&TTL, &fuser_stat, fuser::Generation(0));
     }
 
-    fn new_ino(&self) -> INodeNo {
-        self.lock().unwrap().inode_mapping.new_ino()
+    fn readdir(
+        &self,
+        _req: &Request,
+        ino: INodeNo,
+        _fh: FileHandle,
+        offset: u64,
+        mut reply: fuser::ReplyDirectory,
+    ) {
+        assert!(ino == self.attr.ino);
+
+        let mut offset_of_next_entry = offset + 1;
+        let iter
+            = self.entries.iter().skip(offset as usize);
+
+        for (name, entry) in iter {
+            let fuser_kind = match entry.handler.get_attr(entry.ino) {
+                Ok(attr) => attr.kind,
+                Err(_) => {
+                    // TODO: pass error code?
+                    continue;
+                }
+            };
+
+            if reply.add(entry.ino, offset_of_next_entry as u64,
+                         fuser_kind, name.as_str()) {
+                break;
+            }
+            offset_of_next_entry += 1;
+        }
+
+        reply.ok();
+    }
+
+    fn getattr(&self, _req: &Request, _ino: INodeNo, _fh: Option<FileHandle>, reply: ReplyAttr) {
+        reply.attr(&TTL, &self.attr);
     }
 }
 
-impl ToBeDeprecated for AMV {
-    fn to_be_deprecated(&self) -> HashMap<ViewId, Arc<View>> {
-        self.lock().unwrap().views.clone()
+impl<T: BackRef> MayHaveBackRef<T> for StaticDir {
+    fn get_back_ref(&self) -> Option<T> {
+        None
     }
 }
 
 struct View {
-    main_ino: INodeNo,
     id: ViewId,
 
     actions: boxcar::Vec<Arc<Action<SimpleInodeAccessHandle>>>,
@@ -797,14 +933,9 @@ fn main() {
 
     let mut resource_user_allocater = ResourceUserAllocater::new();
 
-    let inner_mapping = InodeMapping::new();
+    let inode_mapping: InodeMapping<MyFsKey, Arc<dyn MyHandler>> = InodeMapping::new();
 
-    let inode_mapping = ViewMapper {
-        inode_mapping: inner_mapping,
-        views: HashMap::<String, Arc<View>>::new(),
-    };
-
-    let am_mapping = Arc::new(Mutex::new(inode_mapping));
+    let am_mapping = Arc::new(inode_mapping);
 
     let logger = MyLogger::new();
 
@@ -812,8 +943,11 @@ fn main() {
 
     let open_files = Arc::new(Mutex::new(OpenFiles::new()));
 
+    let mut root_entries = HashMap::<String, DirEntry>::new();
+
     let names = vec!["test", "test2"];
-    let views = names.into_iter().map(|id| {
+
+    for id in names {
         // Open dir fd
         let lower_path = std::path::Path::new(LOWER_PATH);
         let lower_fd = nix::fcntl::open(
@@ -825,15 +959,11 @@ fn main() {
             .expect(&format!("Could not stat lower path {}", LOWER_PATH));
         let lower_id = LowerInodeId::from_stat_result(&stat);
 
-        let guard = am_mapping.lock().unwrap();
-        let inner_mapping = &guard.inode_mapping;
-
         // Inode mapping for the root directory of the lower filesystem
-        let main_ino = inner_mapping.new_ino();
+        let main_ino = am_mapping.new_ino();
 
         let test_view = Arc::new(
             View {
-                main_ino: main_ino,
                 id: id.to_string(),
                 actions: boxcar::Vec::new(),
                 resource_user: resource_user_allocater.allocate()
@@ -849,21 +979,27 @@ fn main() {
             open_files.clone(),
         );
 
-        inner_mapping.insert_access_handle(&access_handle, main_ino);
+        root_entries.insert(id.to_string(), DirEntry {
+            ino: main_ino,
+            handler: Box::new(access_handle.get_attr_handler()),
+        });
 
-        (id.to_string(), test_view)
-    }).collect::<HashMap<_, _>>();
+        let arc_access_handle = Arc::new(access_handle);
 
-    {
-        let mut am = am_mapping.lock().unwrap();
-        am.views = views;
+        am_mapping.insert_access_handle(arc_access_handle, main_ino);
     }
 
-    let fs: HelloFS<Arc<Mutex<ViewMapper>>, Arc<Mutex<MyLogger>>> = HelloFS::new(
+    am_mapping.insert_access_handle(StaticDir::new(
+        INodeNo::ROOT,
+        HELLO_DIR_ATTR,
+        root_entries,
+        Box::new(HELLO_DIR_ATTR),
+    ), INodeNo::ROOT);
+
+    let fs = HelloFS::new(
         args.common_args.n_threads,
         am_mapping,
         args.common_args.allow_foreign_access,
-        am_logger,
         open_files,
     );
 

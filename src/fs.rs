@@ -1,4 +1,5 @@
 
+use std::ops::Deref;
 use std::os::fd::AsFd;
 use std::os::fd::AsRawFd;
 use std::os::fd::OwnedFd;
@@ -6,7 +7,6 @@ use std::sync::Arc;
 use std::sync::Mutex;
 
 use std::cell::Cell;
-use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::AtomicUsize;
@@ -42,31 +42,11 @@ use crate::file_handler::FileHandler;
 use crate::inode_mapping::PassthroughMapping;
 use crate::open_files::OpenFiles;
 
-use crate::{ViewId, View}; // TODO: get rid of...
-
 thread_local! {
     static THREAD_INDEX: Cell<Option<usize>> = const { Cell::new(None) };
 }
 
 pub const TTL: Duration = Duration::ZERO; // 1 second
-
-const HELLO_DIR_ATTR: FileAttr = FileAttr {
-    ino: INodeNo::ROOT,
-    size: 0,
-    blocks: 0,
-    atime: UNIX_EPOCH, // 1970-01-01 00:00:00
-    mtime: UNIX_EPOCH,
-    ctime: UNIX_EPOCH,
-    crtime: UNIX_EPOCH,
-    kind: FileType::Directory,
-    perm: 0o755,
-    nlink: 2,
-    uid: 501,
-    gid: 20,
-    rdev: 0,
-    flags: 0,
-    blksize: 512,
-};
 
 const HELLO_TXT_CONTENT: &str = "Hello World!\n";
 
@@ -114,10 +94,6 @@ pub trait Logger {
     type InodeAccessHandleType: InodeAccessHandle + LowerRepr;
 
     fn log_action(&self, action: Action<Self::InodeAccessHandleType>);
-}
-
-pub trait ToBeDeprecated {
-    fn to_be_deprecated(&self) -> HashMap<ViewId, Arc<View>>;
 }
 
 pub fn stat_to_fuser_kind(stat: &stat::FileStat) -> FileType {
@@ -225,12 +201,15 @@ pub trait InodeAccessHandle: Sized {
 }
 
 
-pub struct HelloFS<T: PassthroughMapping, L: Logger> {
+pub struct HelloFS<T>
+where
+    T: Deref + Send + Sync + 'static,
+    <T as Deref>::Target: PassthroughMapping,
+{
     reads_per_thread: Vec<AtomicU64>,
     next_thread_index: AtomicUsize,
 
     inode_mapping: T,
-    logger: L,
 
     open_files: Arc<Mutex<OpenFiles>>,
 
@@ -239,17 +218,14 @@ pub struct HelloFS<T: PassthroughMapping, L: Logger> {
     fuse_gid: nix::unistd::Gid,
 }
 
-impl<
-    T: PassthroughMapping<InodeAccessHandleType = AH, BackRefType = B>
-        + ToBeDeprecated,
-    L: Logger<InodeAccessHandleType = AH>,
-    AH: FileHandler,
-    B
-> HelloFS<T, L>
+impl<T, FH> HelloFS<T>
 where
-    AH: Clone + ChildBackRef<B> + InodeAccessHandle<BackRefType = B> + LowerRepr,
+    T: Deref + Send + Sync + 'static,
+    <T as Deref>::Target: PassthroughMapping<InodeAccessHandleType = FH>,
+    FH: Deref,
+    FH::Target: FileHandler,
 {
-    pub fn new(n_threads: usize, inode_mapping: T, allow_foreign_access: bool, logger: L, open_files: Arc<Mutex<OpenFiles>>) -> Self {
+    pub fn new(n_threads: usize, inode_mapping: T, allow_foreign_access: bool, open_files: Arc<Mutex<OpenFiles>>) -> Self {
         HelloFS {
             reads_per_thread: (0..n_threads)
                 .map(|_| AtomicU64::new(0))
@@ -257,7 +233,6 @@ where
             next_thread_index: AtomicUsize::new(0),
 
             inode_mapping: inode_mapping,
-            logger: logger,
 
             open_files: open_files,
 
@@ -307,15 +282,12 @@ where
     }
 }
 
-impl<
-    T: PassthroughMapping<InodeAccessHandleType = AH, BackRefType = B>
-        + ToBeDeprecated,
-    L: Logger<InodeAccessHandleType = AH> + Send + Sync + 'static,
-    AH: FileHandler,
-    B,
-> Filesystem for HelloFS<T, L>
+impl<T, FH> Filesystem for HelloFS<T>
 where
-    AH: Clone + InodeAccessHandle<BackRefType = B> + LowerRepr + ChildBackRef<B>,
+    T: Deref + Send + Sync + 'static,
+    <T as Deref>::Target: PassthroughMapping<InodeAccessHandleType = FH>,
+    FH: Deref,
+    FH::Target: FileHandler,
 {
     fn lookup(&self, req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
         self.assert_same_rights(req, parent);
@@ -332,32 +304,6 @@ where
                     // Must use zero TTL, otherwise previous size is cached.
                     reply.entry(&Duration::ZERO, &attr, fuser::Generation(0));
                     return;
-                }
-
-                if u64::from(parent) == 1 {
-                    let cloned_views = self.inode_mapping.to_be_deprecated();
-                    for (view_name, view) in &cloned_views {
-                        if view_name != name.to_str().unwrap() {
-                            continue;
-                        }
-
-                        let access_handle = 
-                            self.inode_mapping.get_access_handle(&view.main_ino).expect(
-                            "Main dir inode should always have file info."
-                        );
-
-                        let stat_result = access_handle.stat();
-
-                        let Ok(stat) = stat_result else {
-                            reply.error(Errno::ENOENT);
-                            return;
-                        };
-
-                        let fuser_stat = stat_to_fuser_stat(&view.main_ino, &stat);
-
-                        reply.entry(&TTL, &fuser_stat, fuser::Generation(0));
-                        return;
-                    }
                 }
 
                 reply.error(Errno::ENOENT);
@@ -398,7 +344,6 @@ where
 
     fn getattr(&self, req: &Request, ino: INodeNo, fh: Option<FileHandle>, reply: ReplyAttr) {
         match u64::from(ino) {
-            1 => reply.attr(&TTL, &HELLO_DIR_ATTR),
             2 => reply.attr(&TTL, &HELLO_TXT_ATTR),
             3 => {
                 let content = self.stats_content();
@@ -576,7 +521,7 @@ where
         ino: INodeNo,
         _fh: FileHandle,
         offset: u64,
-        mut reply: ReplyDirectory,
+        reply: ReplyDirectory,
     ) {
         self.assert_same_rights(req, ino);
 
@@ -584,25 +529,7 @@ where
             return access_handle.readdir(req, ino, _fh, offset, reply);
         }
 
-        let mut entries = vec![
-            (1, FileType::Directory, "."),
-            (1, FileType::Directory, ".."),
-            (2, FileType::RegularFile, "hello.txt"),
-            (3, FileType::RegularFile, "stats-per-thread"),
-        ];
-
-        let cloned_views = self.inode_mapping.to_be_deprecated();
-        for entry in &cloned_views {
-            entries.push((entry.1.main_ino.0, FileType::Directory, entry.0.as_str()));
-        }
-
-        for (i, entry) in entries.into_iter().enumerate().skip(offset as usize) {
-            // i + 1 means the index of the next entry
-            if reply.add(INodeNo(entry.0), (i + 1) as u64, entry.1, entry.2) {
-                break;
-            }
-        }
-        reply.ok();
+        reply.error(Errno::ENOENT);
     }
 
     fn unlink(

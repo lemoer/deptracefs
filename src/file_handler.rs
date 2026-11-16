@@ -1,10 +1,9 @@
 use fuser::{INodeNo, LockOwner, OpenFlags, ReplyAttr, ReplyData, ReplyEmpty, ReplyEntry, Request, WriteFlags};
-use nix::libc;
 use std::ffi::OsStr;
 use fuser::{FileHandle, ReplyDirectory};
 use fuser::Errno;
 
-pub trait FileHandler {
+pub trait FileHandler: Send + Sync {
 
     fn lookup_child(
         &self,
@@ -106,9 +105,5 @@ pub trait FileHandler {
         reply: ReplyAttr,
     ) {
         reply.error(Errno::ENOSYS);
-    }
-
-    fn stat(&self) -> Result<libc::stat, nix::errno::Errno> {
-        Err(nix::errno::Errno::ENOSYS)
     }
 }
