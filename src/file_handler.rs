@@ -1,4 +1,4 @@
-use fuser::{INodeNo, ReplyEntry, Request};
+use fuser::{INodeNo, ReplyEmpty, ReplyEntry, Request};
 use std::ffi::OsStr;
 use fuser::{FileHandle, ReplyDirectory};
 use fuser::Errno;
@@ -33,6 +33,15 @@ pub trait FileHandler {
         _umask: u32,
         _flags: i32,
         reply: fuser::ReplyCreate,
+    ) {
+        reply.error(Errno::ENOSYS);
+    }
+
+    fn unlink_child(
+        &self,
+        _req: &Request,
+        _name: &OsStr,
+        reply: ReplyEmpty,
     ) {
         reply.error(Errno::ENOSYS);
     }

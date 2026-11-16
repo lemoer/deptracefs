@@ -43,7 +43,6 @@ use nix::unistd::Uid;
 use nix::unistd::fchownat;
 use nix::unistd::ftruncate;
 
-use crate::basic_types::Location;
 use crate::file_handler::FileHandler;
 use crate::inode_mapping::PassthroughMapping;
 use crate::open_files::OpenFiles;
@@ -829,38 +828,6 @@ where
             return;
         };
 
-        let result = parent_access_handle.with_path_fd(|dirfd| {
-            nix::unistd::unlinkat(
-                dirfd,
-                name,
-                nix::unistd::UnlinkatFlags::NoRemoveDir
-            )
-        });
-
-        let location_access_handle = Location {
-            parent: parent_access_handle,
-            name: name.to_str().unwrap().to_string()
-        };
-
-        match result {
-            Ok(()) => {
-                self.logger.log_action(
-                    Action::Unlink {
-                        location: location_access_handle,
-                        result: Ok(())
-                    }
-                );
-                reply.ok();
-            },
-            Err(errno) => {
-                self.logger.log_action(
-                    Action::Unlink {
-                        location: location_access_handle,
-                        result: Err(errno as i32)
-                    }
-                );
-                reply.error(Errno::from_i32(errno as i32));
-            }
-        }
+        parent_access_handle.unlink_child(req, name, reply);
     }
 }

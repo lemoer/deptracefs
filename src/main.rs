@@ -370,6 +370,47 @@ impl FileHandler for SimpleInodeAccessHandle {
             FopenFlags::FOPEN_DIRECT_IO
         );
     }
+
+    fn unlink_child(
+        &self,
+        _req: &Request,
+        name: &OsStr,
+        reply: fuser::ReplyEmpty,
+    ) {
+        let result = self.with_path_fd(|dirfd| {
+            nix::unistd::unlinkat(
+                dirfd,
+                name,
+                nix::unistd::UnlinkatFlags::NoRemoveDir
+            )
+        });
+
+        let location_access_handle = Location {
+            parent: self.clone(),
+            name: name.to_str().unwrap().to_string()
+        };
+
+        match result {
+            Ok(()) => {
+                self.logger.log_action(
+                    Action::Unlink {
+                        location: location_access_handle,
+                        result: Ok(())
+                    }
+                );
+                reply.ok();
+            },
+            Err(errno) => {
+                self.logger.log_action(
+                    Action::Unlink {
+                        location: location_access_handle,
+                        result: Err(errno as i32)
+                    }
+                );
+                reply.error(Errno::from_i32(errno as i32));
+            }
+        }
+    }
 }
 
 struct ViewMapper {
