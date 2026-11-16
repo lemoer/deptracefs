@@ -85,4 +85,25 @@ pub trait FileHandler {
     fn getattr(&self, _req: &Request, _ino: INodeNo, _fh: Option<FileHandle>, reply: ReplyAttr) {
         reply.error(Errno::ENOSYS);
     }
+
+    fn setattr(
+        &self,
+        _req: &Request,
+        _ino: INodeNo,
+        _mode: Option<u32>,
+        _uid: Option<u32>,
+        _gid: Option<u32>,
+        _size: Option<u64>,
+        _atime: Option<fuser::TimeOrNow>,
+        _mtime: Option<fuser::TimeOrNow>,
+        _ctime: Option<std::time::SystemTime>,
+        _fh: Option<FileHandle>,
+        _crtime: Option<std::time::SystemTime>, // only used in macos
+        _chgtime: Option<std::time::SystemTime>, // only used in macos
+        _bkuptime: Option<std::time::SystemTime>, // only used in macos
+        _flags: Option<fuser::BsdFileFlags>, // only used in macos
+        reply: ReplyAttr,
+    ) {
+        reply.error(Errno::ENOSYS);
+    }
 }

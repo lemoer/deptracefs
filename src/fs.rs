@@ -31,23 +31,17 @@ use fuser::ReplyEntry;
 use fuser::Request;
 
 use fuser::WriteFlags;
-use nix::fcntl::AtFlags;
 use nix::libc;
-use nix::libc::mode_t;
-use nix::sys::stat;
 use nix::fcntl::OFlag;
+use nix::sys::stat;
 use nix::sys::stat::Mode;
-use nix::sys::stat::futimens;
-use nix::unistd::Gid;
-use nix::unistd::Uid;
-use nix::unistd::fchownat;
-use nix::unistd::ftruncate;
 
+use crate::action::Action;
+use crate::action::LowerRepr;
 use crate::file_handler::FileHandler;
 use crate::inode_mapping::PassthroughMapping;
 use crate::open_files::OpenFiles;
-use crate::helper::maybe_timeornow_to_timespec;
-use crate::action::{Action, LowerRepr};
+
 use crate::{ViewId, View}; // TODO: get rid of...
 
 thread_local! {
@@ -452,12 +446,12 @@ where
         size: Option<u64>,
         atime: Option<fuser::TimeOrNow>,
         mtime: Option<fuser::TimeOrNow>,
-        _ctime: Option<std::time::SystemTime>,
-        _fh: Option<FileHandle>,
-        _crtime: Option<std::time::SystemTime>, // only used in macos
-        _chgtime: Option<std::time::SystemTime>, // only used in macos
-        _bkuptime: Option<std::time::SystemTime>, // only used in macos
-        _flags: Option<fuser::BsdFileFlags>, // only used in macos
+        ctime: Option<std::time::SystemTime>,
+        fh: Option<FileHandle>,
+        crtime: Option<std::time::SystemTime>, // only used in macos
+        chgtime: Option<std::time::SystemTime>, // only used in macos
+        bkuptime: Option<std::time::SystemTime>, // only used in macos
+        flags: Option<fuser::BsdFileFlags>, // only used in macos
         reply: ReplyAttr,
     )
     {
@@ -469,132 +463,23 @@ where
             return;
         };
 
-        // O_RDONLY works for files and directories and is sufficient 
-        // for chmod, chown, and futimens.
-        let maybe_fd
-            = access_handle.open_owned_fd(
-                nix::fcntl::OFlag::O_RDONLY, Mode::empty());
-
-        let fd = match maybe_fd {
-            Ok(fd) => fd,
-            Err(e) => {
-                println!("setattr: Failed to open inode {}: {}", ino.0, e);
-                reply.error(Errno::from_i32(e as i32));
-                panic!("HANDLE THIS WITH ACTION");
-            }
-        };
-
-        // chmod
-        if let Some(mode) = mode {
-            // We use a libc call here because nix does not provide a fchmodat()
-            // wrapper that allows us to specify AT_EMPTY_PATH flag.
-            let atflags = AtFlags::AT_SYMLINK_NOFOLLOW | AtFlags::AT_EMPTY_PATH;
-            let result = unsafe {
-                let res = libc::fchmodat(
-                    fd.as_fd().as_raw_fd(),
-                    c"".as_ptr(),
-                    mode as mode_t,
-                    atflags.bits(),
-                );
-
-                if res == 0 {
-                    Ok(())
-                } else {
-                    Err(nix::errno::Errno::last())
-                }
-            };
-
-            if let Err(e) = result {
-                println!("setattr: Failed to chmod inode {}: {}", ino.0, e);
-                reply.error(Errno::from_i32(e as i32));
-                panic!("HANDLE THIS WITH ACTION");
-            }
-
-        }
-
-        // chown
-        if uid.is_some() || gid.is_some() {
-            
-            let atflags = AtFlags::AT_SYMLINK_NOFOLLOW | AtFlags::AT_EMPTY_PATH;
-            let result = fchownat(
-                fd.as_fd(),
-                "",
-                uid.map(|u| Uid::from_raw(u)),
-                gid.map(|g| Gid::from_raw(g)),
-                atflags,
-            );
-
-            if let Err(e) = result {
-                println!("setattr: Failed to chown inode {}: {}", ino.0, e);
-                reply.error(Errno::from_i32(e as i32));
-                panic!("HANDLE THIS WITH ACTION");
-            }
-        }
-
-        // futimens
-        if atime.is_some() || mtime.is_some() {
-            let result = futimens(
-                fd.as_fd(),
-                &maybe_timeornow_to_timespec(atime),
-                &maybe_timeornow_to_timespec(mtime)
-            );
-
-            if let Err(e) = result {
-                println!("setattr: Failed to futimens inode {}: {}", ino.0, e);
-                reply.error(Errno::from_i32(e as i32));
-                panic!("HANDLE THIS WITH ACTION");
-            }
-        }
-
-        // ftruncate
-        if let Some(size) = size {
-            let maybe_writable_fd 
-                = access_handle.open_owned_fd(
-                    nix::fcntl::OFlag::O_WRONLY, Mode::empty());
-
-            let writable_fd =match maybe_writable_fd {
-                Ok(fd) => fd,
-                Err(e) => {
-                    println!("setattr: Failed to open writable fd for inode {}: {}", ino.0, e);
-                    reply.error(Errno::from_i32(e as i32));
-                    panic!("HANDLE THIS WITH ACTION");
-                }
-            };
-
-            let size: i64 = match size.try_into() {
-                Ok(s) => s,
-                Err(_) => {
-                    println!("setattr: Failed to convert size for inode {}", ino.0);
-                    reply.error(Errno::EINVAL);
-                    panic!("HANDLE THIS WITH ACTION");
-                }
-            };
-            let result = ftruncate(
-                writable_fd.as_fd(), size);
-            if let Err(e) = result {
-                println!("setattr: Failed to ftruncate inode {}: {}", ino.0, e);
-                reply.error(Errno::from_i32(e as i32));
-                panic!("HANDLE THIS WITH ACTION");
-            }
-
-        }
-
-        let maybe_stat_result = nix::sys::stat::fstat(&fd);
-        let stat_result = match maybe_stat_result {
-            Ok(stat) => stat,
-            Err(e) => {
-                println!("setattr: Failed to fstat inode {}: {}", ino.0, e);
-                reply.error(Errno::from_i32(e as i32));
-                panic!("HANDLE THIS WITH ACTION");
-            }
-        };
-
-        self.logger.log_action(
-            Action::SetAttributes { file: access_handle }
+        access_handle.setattr(
+            req,
+            ino,
+            mode,
+            uid,
+            gid,
+            size,
+            atime,
+            mtime,
+            ctime,
+            fh,
+            crtime,
+            chgtime,
+            bkuptime,
+            flags,
+            reply,
         );
-
-        let fuser_stat = stat_to_fuser_stat(&ino, &stat_result);
-        reply.attr(&TTL, &fuser_stat);
     }
 
     fn open(
