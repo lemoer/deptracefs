@@ -1,5 +1,6 @@
 mod common;
 
+use std::fs::File;
 use std::os::fd::AsFd;
 use std::os::fd::OwnedFd;
 use std::sync::Arc;
@@ -12,10 +13,14 @@ use fuser::INodeNo;
 use fuser::MountOption;
 
 use nix::fcntl::OFlag;
+use nix::sys::stat;
 use nix::sys::stat::Mode;
 
+use crate::basic_types::Location;
 use crate::common::args::CommonArgs;
 
+use crate::fs::TTL;
+use crate::fs::stat_to_fuser_stat;
 use crate::resource_tracker::AccessCase;
 use crate::resource_tracker::AccessSource;
 use crate::resource_tracker::ClaimCase;
@@ -25,6 +30,12 @@ use crate::resource_tracker::{ResourceUserAllocater, ResourceUserRef, ResourceSt
 use crate::inode_mapping::{PassthroughMapping, MayHaveBackRef, InodeMapping};
 use crate::fs::{LowerInodeId, InodeAccessHandle, ToBeDeprecated, Logger, HelloFS, ChildBackRef};
 use crate::action::{Action, LowerRepr};
+use crate::file_handler::FileHandler;
+
+use fuser::{Request, ReplyEntry};
+use std::ffi::OsStr;
+use fuser::Errno;
+
 
 mod basic_types;
 mod resource_tracker;
@@ -33,6 +44,7 @@ mod inode_mapping;
 mod fs;
 mod open_files;
 mod action;
+mod file_handler;
 
 #[derive(Parser)]
 #[command(version, author = "Christopher Berner")]
@@ -115,6 +127,84 @@ impl InodeAccessHandle for SimpleInodeAccessHandle {
 impl GetView for SimpleInodeAccessHandle {
     fn get_view(&self) -> Arc<View> {
         self.view.clone()
+    }
+}
+
+impl SimpleInodeAccessHandle {
+    fn resolve_child_inode(
+        &self,
+        inode_mapping: &ViewMapper,
+        logger: &MyLogger,
+        filename: &str
+    ) -> Result<(INodeNo, stat::FileStat), String> {
+        let maybe_stat_result = self.fstat_child(filename);
+
+        let stat_result = match maybe_stat_result {
+            Ok(stat) => stat,
+            Err(_) => return Err("Lower inode stat failed".to_string()),
+        };
+
+        let lower_id = LowerInodeId::from_stat_result(&stat_result);
+
+        let key = self.child_back_ref(lower_id.clone());
+
+        if let Some(ino) = inode_mapping.back_ref(&key) {
+            return Ok((ino, stat_result));
+        }
+
+        let child_access_handle = match self.open_child_access_handle(lower_id, filename) {
+            Ok(child_access_handle) => child_access_handle,
+            Err(e) => {
+                logger.log_action(
+                    Action::Lookup {
+                        location: Location { parent: self.clone(), name: filename.to_string() },
+                        result: Err(())
+                    }
+                );
+                return Err(format!("Failed to open child access handle: {}", e));
+            }
+        };
+
+        let ino = inode_mapping.new_ino();
+        inode_mapping.insert_access_handle(&child_access_handle, ino);
+
+        logger.log_action(
+            Action::Lookup {
+                location: Location { parent: self.clone(), name: filename.to_string() },
+                result: Ok(child_access_handle)
+            }
+        );
+
+        Ok((ino, stat_result))
+    }
+}
+
+impl FileHandler<ViewMapper, MyLogger> for SimpleInodeAccessHandle {
+
+    fn lookup_child(
+        &self,
+        inode_mapping: &ViewMapper,
+        logger: &MyLogger,
+        req: &Request,
+        name: &OsStr,
+        reply: ReplyEntry
+    ) {
+        let filename_lossy = name.to_string_lossy();
+
+        let Ok((fuse_ino, stat_result))
+            = self.resolve_child_inode(
+                inode_mapping,
+                logger,
+                &filename_lossy
+            )
+        else {
+            reply.error(Errno::ENOENT);
+            return;
+        };
+
+        let fuser_stat = stat_to_fuser_stat(
+            &fuse_ino, &stat_result);
+        reply.entry(&TTL, &fuser_stat, fuser::Generation(0));
     }
 }
 

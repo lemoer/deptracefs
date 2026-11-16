@@ -45,6 +45,7 @@ use nix::unistd::fchownat;
 use nix::unistd::ftruncate;
 
 use crate::basic_types::Location;
+use crate::file_handler::FileHandler;
 use crate::inode_mapping::PassthroughMapping;
 use crate::open_files::OpenFiles;
 use crate::helper::maybe_timeornow_to_timespec;
@@ -55,7 +56,7 @@ thread_local! {
     static THREAD_INDEX: Cell<Option<usize>> = const { Cell::new(None) };
 }
 
-const TTL: Duration = Duration::ZERO; // 1 second
+pub const TTL: Duration = Duration::ZERO; // 1 second
 
 const HELLO_DIR_ATTR: FileAttr = FileAttr {
     ino: INodeNo::ROOT,
@@ -127,7 +128,7 @@ pub trait ToBeDeprecated {
     fn to_be_deprecated(&self) -> HashMap<ViewId, Arc<View>>;
 }
 
-fn stat_to_fuser_kind(stat: &stat::FileStat) -> FileType {
+pub fn stat_to_fuser_kind(stat: &stat::FileStat) -> FileType {
     match stat.st_mode & 0o170000 {
         0o040000 => FileType::Directory,
         0o100000 => FileType::RegularFile,
@@ -136,7 +137,7 @@ fn stat_to_fuser_kind(stat: &stat::FileStat) -> FileType {
     }
 }
 
-fn stat_to_fuser_stat(fuse_ino: &INodeNo, stat: &stat::FileStat) -> FileAttr {
+pub fn stat_to_fuser_stat(fuse_ino: &INodeNo, stat: &stat::FileStat) -> FileAttr {
     FileAttr {
         ino: fuse_ino.clone(),
         size: stat.st_size as u64,
@@ -436,7 +437,7 @@ impl<
     T: PassthroughMapping<InodeAccessHandleType = AH, BackRefType = B>
         + ToBeDeprecated,
     L: Logger<InodeAccessHandleType = AH> + Send + Sync + 'static,
-    AH,
+    AH: FileHandler<T, L>,
     B,
 > Filesystem for HelloFS<T, L>
 where
@@ -492,21 +493,13 @@ where
                 return;
             }
             Some(parent_handle) => {
-                let filename_lossy = name.to_string_lossy();
-
-                let Ok((fuse_ino, stat_result)) 
-                    = self.resolve_child_inode(
-                        parent_handle,
-                        &filename_lossy
-                    )
-                else {
-                    reply.error(Errno::ENOENT);
-                    return;
-                };
-
-                let fuser_stat = stat_to_fuser_stat(
-                    &fuse_ino, &stat_result);
-                reply.entry(&TTL, &fuser_stat, fuser::Generation(0));
+                parent_handle.lookup_child(
+                    &self.inode_mapping,
+                    &self.logger,
+                    req,
+                    name,
+                    reply
+                );
             }
         }
     }
