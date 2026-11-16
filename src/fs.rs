@@ -278,20 +278,6 @@ where
         content
     }
 
-    fn readdir_view(
-        &self,
-        access_handle: AH,
-        req: &Request,
-        ino: INodeNo,
-        _fh: FileHandle,
-        offset: u64,
-        reply: ReplyDirectory,
-    ) {
-        self.assert_same_rights(req, ino);
-
-        access_handle.readdir(req, ino, _fh, offset, reply);
-    }
-
     fn assert_same_rights(&self, req: &Request, ino: INodeNo) {
         if self.allow_foreign_access {
             return;
@@ -595,8 +581,10 @@ where
         offset: u64,
         mut reply: ReplyDirectory,
     ) {
-        if let Some(access_handle) = self.inode_mapping.get_access_handle(&ino){
-            return self.readdir_view(access_handle, req, ino, _fh, offset, reply);
+        self.assert_same_rights(req, ino);
+
+        if let Some(access_handle) = self.inode_mapping.get_access_handle(&ino) {
+            return access_handle.readdir(req, ino, _fh, offset, reply);
         }
 
         let mut entries = vec![
