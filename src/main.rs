@@ -408,6 +408,30 @@ impl FileHandler for SimpleInodeAccessHandle {
             }
         }
     }
+
+    fn open(
+        &self,
+        _req: &Request,
+        flags: fuser::OpenFlags,
+        reply: fuser::ReplyOpen,
+    ) {
+        let open_flags = OFlag::from_bits_truncate(flags.0);
+        let res
+            = self.open_owned_fd(open_flags, Mode::empty());
+
+        let owned_fd = match res {
+            Ok(fd) => fd,
+            Err(e) => {
+                reply.error(Errno::from_i32(e as i32));
+                panic!("HANDLE THIS WITH ACTION");
+            }
+        };
+
+        let open_files = self.open_files.clone();
+        let file_handle = open_files.lock().unwrap().insert(owned_fd);
+
+        reply.opened(file_handle, FopenFlags::FOPEN_DIRECT_IO);
+    }
 }
 
 struct ViewMapper {

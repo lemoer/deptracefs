@@ -627,23 +627,7 @@ where
             return;
         };
 
-        let open_flags = OFlag::from_bits_truncate(flags.0);
-        let res
-            = access_handle.open_owned_fd(open_flags, Mode::empty());
-
-        let owned_fd = match res {
-            Ok(fd) => fd,
-            Err(e) => {
-                println!("open: Failed to open inode {}: {}", ino.0, e);
-                reply.error(Errno::from_i32(e as i32));
-                panic!("HANDLE THIS WITH ACTION");
-            }
-        };
-
-        let open_files = self.open_files.clone();
-        let file_handle = open_files.lock().unwrap().insert(owned_fd);
-
-        reply.opened(file_handle, FopenFlags::FOPEN_DIRECT_IO);
+        access_handle.open(req, flags, reply);
     }
 
     fn release(
