@@ -13,6 +13,7 @@ use fuser::FopenFlags;
 use fuser::INodeNo;
 use fuser::MountOption;
 
+use fuser::ReplyAttr;
 use nix::dir::Dir;
 use nix::fcntl::OFlag;
 use nix::sys::stat;
@@ -507,6 +508,20 @@ impl FileHandler for SimpleInodeAccessHandle {
         }
     }
 
+    fn getattr(&self, _req: &Request, ino: INodeNo, _fh: Option<fuser::FileHandle>, reply: ReplyAttr) {
+        let res 
+            = self.with_path_fd(|fd| {
+            nix::sys::stat::fstat(fd)
+        });
+
+        let Ok(stat) = res else {
+            reply.error(Errno::ENOENT);
+            return;
+        };
+
+        let fuser_stat = stat_to_fuser_stat(&ino, &stat);
+        reply.attr(&TTL, &fuser_stat);
+    }
 }
 
 struct ViewMapper {

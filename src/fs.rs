@@ -419,7 +419,7 @@ where
         parent_handle.create_child(req, name, mode, umask, flags, reply);
     }
 
-    fn getattr(&self, _req: &Request, ino: INodeNo, _fh: Option<FileHandle>, reply: ReplyAttr) {
+    fn getattr(&self, req: &Request, ino: INodeNo, fh: Option<FileHandle>, reply: ReplyAttr) {
         match u64::from(ino) {
             1 => reply.attr(&TTL, &HELLO_DIR_ATTR),
             2 => reply.attr(&TTL, &HELLO_TXT_ATTR),
@@ -437,20 +437,7 @@ where
                     return;
                 };
 
-
-                let res 
-                    = access_handle.with_path_fd(|fd| {
-                    nix::sys::stat::fstat(fd)
-                });
-
-                let Ok(stat) = res else {
-                    println!("Failed to stat inode: {}", ino.0);
-                    reply.error(Errno::ENOENT);
-                    return;
-                };
-
-                let fuser_stat = stat_to_fuser_stat(&ino, &stat);
-                reply.attr(&TTL, &fuser_stat);
+                access_handle.getattr(req, ino, fh, reply);
             },
         }
     }

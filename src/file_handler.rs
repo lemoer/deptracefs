@@ -1,4 +1,4 @@
-use fuser::{INodeNo, LockOwner, OpenFlags, ReplyData, ReplyEmpty, ReplyEntry, Request, WriteFlags};
+use fuser::{INodeNo, LockOwner, OpenFlags, ReplyAttr, ReplyData, ReplyEmpty, ReplyEntry, Request, WriteFlags};
 use std::ffi::OsStr;
 use fuser::{FileHandle, ReplyDirectory};
 use fuser::Errno;
@@ -79,6 +79,10 @@ pub trait FileHandler {
         _lock_owner: Option<LockOwner>,
         reply: fuser::ReplyWrite,
     ) {
+        reply.error(Errno::ENOSYS);
+    }
+
+    fn getattr(&self, _req: &Request, _ino: INodeNo, _fh: Option<FileHandle>, reply: ReplyAttr) {
         reply.error(Errno::ENOSYS);
     }
 }
