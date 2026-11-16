@@ -1,6 +1,5 @@
 mod common;
 
-use std::fs::File;
 use std::os::fd::AsFd;
 use std::os::fd::OwnedFd;
 use std::sync::Arc;
@@ -68,14 +67,18 @@ struct SimpleInodeAccessHandle {
     fd: Arc<Mutex<OwnedFd>>,
     lower_id: LowerInodeId,
     view: Arc<View>,
+    logger: Arc<Mutex<MyLogger>>,
+    inode_mapping: Arc<Mutex<ViewMapper>>,
 }
 
 impl SimpleInodeAccessHandle {
-    fn new(lower_id: LowerInodeId, fd: OwnedFd, view: Arc<View>) -> Self {
+    fn new(lower_id: LowerInodeId, fd: OwnedFd, view: Arc<View>, logger: Arc<Mutex<MyLogger>>, inode_mapping: Arc<Mutex<ViewMapper>>) -> Self {
         Self {
             fd: Arc::new(Mutex::new(fd)),
             lower_id: lower_id,
-            view: view
+            view: view,
+            logger: logger,
+            inode_mapping: inode_mapping,
         }
     }
 }
@@ -120,6 +123,8 @@ impl InodeAccessHandle for SimpleInodeAccessHandle {
             fd: Arc::new(Mutex::new(fd)),
             lower_id: lower_id,
             view: self.view.clone(),
+            logger: self.logger.clone(),
+            inode_mapping: self.inode_mapping.clone(),
         })
     }
 }
@@ -133,8 +138,6 @@ impl GetView for SimpleInodeAccessHandle {
 impl SimpleInodeAccessHandle {
     fn resolve_child_inode(
         &self,
-        inode_mapping: &ViewMapper,
-        logger: &MyLogger,
         filename: &str
     ) -> Result<(INodeNo, stat::FileStat), String> {
         let maybe_stat_result = self.fstat_child(filename);
@@ -148,14 +151,14 @@ impl SimpleInodeAccessHandle {
 
         let key = self.child_back_ref(lower_id.clone());
 
-        if let Some(ino) = inode_mapping.back_ref(&key) {
+        if let Some(ino) = self.inode_mapping.back_ref(&key) {
             return Ok((ino, stat_result));
         }
 
         let child_access_handle = match self.open_child_access_handle(lower_id, filename) {
             Ok(child_access_handle) => child_access_handle,
             Err(e) => {
-                logger.log_action(
+                self.logger.log_action(
                     Action::Lookup {
                         location: Location { parent: self.clone(), name: filename.to_string() },
                         result: Err(())
@@ -165,10 +168,10 @@ impl SimpleInodeAccessHandle {
             }
         };
 
-        let ino = inode_mapping.new_ino();
-        inode_mapping.insert_access_handle(&child_access_handle, ino);
+        let ino = self.inode_mapping.new_ino();
+        self.inode_mapping.insert_access_handle(&child_access_handle, ino);
 
-        logger.log_action(
+        self.logger.log_action(
             Action::Lookup {
                 location: Location { parent: self.clone(), name: filename.to_string() },
                 result: Ok(child_access_handle)
@@ -179,13 +182,11 @@ impl SimpleInodeAccessHandle {
     }
 }
 
-impl FileHandler<ViewMapper, MyLogger> for SimpleInodeAccessHandle {
+impl FileHandler for SimpleInodeAccessHandle {
 
     fn lookup_child(
         &self,
-        inode_mapping: &ViewMapper,
-        logger: &MyLogger,
-        req: &Request,
+        _req: &Request,
         name: &OsStr,
         reply: ReplyEntry
     ) {
@@ -193,8 +194,6 @@ impl FileHandler<ViewMapper, MyLogger> for SimpleInodeAccessHandle {
 
         let Ok((fuse_ino, stat_result))
             = self.resolve_child_inode(
-                inode_mapping,
-                logger,
                 &filename_lossy
             )
         else {
@@ -213,16 +212,18 @@ struct ViewMapper {
     views: HashMap<ViewId, Arc<View>>,
 }
 
-impl PassthroughMapping for ViewMapper {
+type AMV = Arc<Mutex<ViewMapper>>;
+
+impl PassthroughMapping for Arc<Mutex<ViewMapper>> {
     type InodeAccessHandleType = SimpleInodeAccessHandle;
     type BackRefType = MyFsKey;
 
     fn get_access_handle(&self, inode: &INodeNo) -> Option<Self::InodeAccessHandleType> {
-        self.inode_mapping.get_access_handle(inode)
+        self.lock().unwrap().inode_mapping.get_access_handle(inode)
     }
 
     fn back_ref(&self, key: &<Self::InodeAccessHandleType as InodeAccessHandle>::BackRefType) -> Option<INodeNo> {
-        self.inode_mapping.back_ref(key)
+        self.lock().unwrap().inode_mapping.back_ref(key)
     }
 
     fn insert_access_handle(
@@ -231,26 +232,26 @@ impl PassthroughMapping for ViewMapper {
         ino: INodeNo,
     )
     {
-        self.inode_mapping.insert_access_handle(access_handle, ino)
+        self.lock().unwrap().inode_mapping.insert_access_handle(access_handle, ino)
     }
 
     fn new_ino(&self) -> INodeNo {
-        self.inode_mapping.new_ino()
+        self.lock().unwrap().inode_mapping.new_ino()
     }
 }
 
-impl ToBeDeprecated for ViewMapper {
+impl ToBeDeprecated for AMV {
     fn to_be_deprecated(&self) -> HashMap<ViewId, Arc<View>> {
-        self.views.clone()
+        self.lock().unwrap().views.clone()
     }
 }
 
 struct MyLogger {
-    ino_tracker: Mutex<HashMap<LowerInodeId, ResourceState>>,
-    lookup_tracker: Mutex<HashMap<LowerLookup, ResourceState>>,
+    ino_tracker: HashMap<LowerInodeId, ResourceState>,
+    lookup_tracker: HashMap<LowerLookup, ResourceState>,
 }
 
-impl Logger for MyLogger {
+impl Logger for Arc<Mutex<MyLogger>> {
     type InodeAccessHandleType = SimpleInodeAccessHandle;
     fn log_action(&self, action: Action<Self::InodeAccessHandleType>) {
         let view_arc = action.get_view();
@@ -325,12 +326,25 @@ impl Logger for MyLogger {
     }
 }
 
-impl MyLogger {
+trait TMP {
+    fn with_ino_state_locked<F, R>(&self, lower_id: LowerInodeId, f: F) -> R
+        where F: FnOnce(&mut ResourceState) -> R;
+
+    fn with_lookup_state_locked<F, R>(&self, parent_lower_id: LowerInodeId, name: &str, f: F) -> R
+        where F: FnOnce(&mut ResourceState) -> R;
+
+    fn log_claim(&self, view: &View, claim_case: ClaimCase, action: Action<SimpleInodeAccessHandle>, prefix: &str);
+
+    fn log_access(&self, view: &View, access_case: AccessCase, action: Action<SimpleInodeAccessHandle>, prefix: &str);
+}
+
+impl TMP for Arc<Mutex<MyLogger>> {
     fn with_ino_state_locked<F, R>(&self, lower_id: LowerInodeId, f: F) -> R
     where F: FnOnce(&mut ResourceState) -> R {
-        let mut guard = self.ino_tracker.lock().unwrap();
+        let mut guard = self.lock().unwrap();
 
         let resource_state = guard
+            .ino_tracker
             .entry(lower_id)
             .or_insert_with(|| ResourceState::new_external()); // if this file existed before, we must not have seen it before.
 
@@ -344,9 +358,10 @@ impl MyLogger {
             name: name.to_string(),
         };
 
-        let mut guard = self.lookup_tracker.lock().unwrap();
+        let mut guard = self.lock().unwrap();
 
         let resource_state = guard
+            .lookup_tracker
             .entry(lower_lookup)
             .or_insert_with(|| ResourceState::new_external());
 
@@ -477,6 +492,20 @@ fn main() {
 
     let inner_mapping = InodeMapping::new();
 
+    let inode_mapping = ViewMapper {
+        inode_mapping: inner_mapping,
+        views: HashMap::<String, Arc<View>>::new(),
+    };
+
+    let am_mapping = Arc::new(Mutex::new(inode_mapping));
+
+    let logger = MyLogger {
+        ino_tracker: HashMap::new(),
+        lookup_tracker: HashMap::new(),
+    };
+
+    let am_logger = Arc::new(Mutex::new(logger));
+
     let names = vec!["test", "test2"];
     let views = names.into_iter().map(|id| {
         // Open dir fd
@@ -489,6 +518,9 @@ fn main() {
         let stat = nix::sys::stat::fstat(&lower_fd)
             .expect(&format!("Could not stat lower path {}", LOWER_PATH));
         let lower_id = LowerInodeId::from_stat_result(&stat);
+
+        let guard = am_mapping.lock().unwrap();
+        let inner_mapping = &guard.inode_mapping;
 
         // Inode mapping for the root directory of the lower filesystem
         let main_ino = inner_mapping.new_ino();
@@ -505,7 +537,9 @@ fn main() {
         let access_handle = SimpleInodeAccessHandle::new(
             lower_id,
             lower_fd,
-            test_view.clone()
+            test_view.clone(),
+            am_logger.clone(),
+            am_mapping.clone(),
         );
 
         inner_mapping.insert_access_handle(&access_handle, main_ino);
@@ -513,21 +547,16 @@ fn main() {
         (id.to_string(), test_view)
     }).collect::<HashMap<_, _>>();
 
-    let inode_mapping = ViewMapper {
-        inode_mapping: inner_mapping,
-        views: views,
-    };
+    {
+        let mut am = am_mapping.lock().unwrap();
+        am.views = views;
+    }
 
-    let logger = MyLogger {
-        ino_tracker: Mutex::new(HashMap::new()),
-        lookup_tracker: Mutex::new(HashMap::new()),
-    };
-
-    let fs = HelloFS::new(
+    let fs: HelloFS<Arc<Mutex<ViewMapper>>, Arc<Mutex<MyLogger>>> = HelloFS::new(
         args.common_args.n_threads,
-        inode_mapping,
+        am_mapping,
         args.common_args.allow_foreign_access,
-        logger,
+        am_logger,
     );
 
     fuser::mount(fs, &args.common_args.mount_point, &cfg).unwrap();

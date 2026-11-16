@@ -437,7 +437,7 @@ impl<
     T: PassthroughMapping<InodeAccessHandleType = AH, BackRefType = B>
         + ToBeDeprecated,
     L: Logger<InodeAccessHandleType = AH> + Send + Sync + 'static,
-    AH: FileHandler<T, L>,
+    AH: FileHandler,
     B,
 > Filesystem for HelloFS<T, L>
 where
@@ -494,8 +494,6 @@ where
             }
             Some(parent_handle) => {
                 parent_handle.lookup_child(
-                    &self.inode_mapping,
-                    &self.logger,
                     req,
                     name,
                     reply
