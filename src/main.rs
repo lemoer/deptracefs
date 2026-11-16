@@ -8,9 +8,11 @@ use std::sync::Mutex;
 use std::collections::HashMap;
 
 use clap::Parser;
+use fuser::FileType;
 use fuser::INodeNo;
 use fuser::MountOption;
 
+use nix::dir::Dir;
 use nix::fcntl::OFlag;
 use nix::sys::stat;
 use nix::sys::stat::Mode;
@@ -19,6 +21,7 @@ use crate::basic_types::Location;
 use crate::common::args::CommonArgs;
 
 use crate::fs::TTL;
+use crate::fs::stat_to_fuser_kind;
 use crate::fs::stat_to_fuser_stat;
 use crate::resource_tracker::AccessCase;
 use crate::resource_tracker::AccessSource;
@@ -204,6 +207,75 @@ impl FileHandler for SimpleInodeAccessHandle {
         let fuser_stat = stat_to_fuser_stat(
             &fuse_ino, &stat_result);
         reply.entry(&TTL, &fuser_stat, fuser::Generation(0));
+    }
+
+    fn readdir(
+        &self,
+        _req: &Request,
+        ino: INodeNo,
+        _fh: fuser::FileHandle,
+        offset: u64,
+        mut reply: fuser::ReplyDirectory,
+    )
+    {
+        let mut offset_of_next_entry = offset + 1;
+
+        if offset < 2 {
+            let entries = vec![
+                (ino.0, FileType::Directory, "."),
+                (1, FileType::Directory, ".."),
+            ];
+
+            for entry in entries.into_iter().skip(offset as usize) {
+                if reply.add(INodeNo(entry.0), offset_of_next_entry, entry.1, entry.2) {
+                    break;
+                }
+                offset_of_next_entry += 1;
+            }
+        }
+
+        let maybe_fd = self.open_owned_fd(
+            OFlag::O_DIRECTORY, Mode::empty()
+        );
+
+        let dir_fd1 = match maybe_fd {
+            Ok(fd) => fd,
+            Err(e) => {
+                println!("readdir: Failed to open inode {}: {}", ino.0, e);
+                reply.error(Errno::from_i32(e as i32));
+                return;
+            }
+        };
+
+        let mut dir = Dir::from_fd(dir_fd1).expect("Failed to create Dir from fd");
+
+        // Skip the first two entries (".", "..") a few lines ahead
+        // if offset is 0 or 1
+        for res_entry in dir.iter().skip(offset as usize) {
+            let entry = res_entry.unwrap();
+            let filename = entry.file_name().to_string_lossy();
+
+            if filename == "." || filename == ".." {
+                continue;
+            }
+
+            let (fuse_ino, stat_result)
+                = self.resolve_child_inode(
+                    &filename
+            ).expect("Failed to resolve child inode.");
+
+            let fuser_kind = stat_to_fuser_kind(&stat_result);
+
+            if reply.add(fuse_ino, offset_of_next_entry as u64,
+                         fuser_kind, filename.as_ref()) {
+                break;
+            }
+            offset_of_next_entry += 1;
+        }
+
+        self.logger.log_action(Action::DirListing { dir: self.clone() });
+
+        reply.ok();
     }
 }
 

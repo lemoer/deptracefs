@@ -35,7 +35,6 @@ use nix::fcntl::AtFlags;
 use nix::libc;
 use nix::libc::mode_t;
 use nix::sys::stat;
-use nix::dir::Dir;
 use nix::fcntl::OFlag;
 use nix::sys::stat::Mode;
 use nix::sys::stat::futimens;
@@ -251,7 +250,7 @@ impl<
     T: PassthroughMapping<InodeAccessHandleType = AH, BackRefType = B>
         + ToBeDeprecated,
     L: Logger<InodeAccessHandleType = AH>,
-    AH,
+    AH: FileHandler,
     B
 > HelloFS<T, L>
 where
@@ -286,52 +285,6 @@ where
         content
     }
 
-    fn resolve_child_inode(
-        &self,
-        parent_handle: AH,
-        filename: &str
-    ) -> Result<(INodeNo, stat::FileStat), String> {
-        let maybe_stat_result = parent_handle.fstat_child(filename);
-
-        let stat_result = match maybe_stat_result {
-            Ok(stat) => stat,
-            Err(_) => return Err("Lower inode stat failed".to_string()),
-        };
-
-        let lower_id = LowerInodeId::from_stat_result(&stat_result);
-
-        let key = parent_handle.child_back_ref(lower_id.clone());
-
-        if let Some(ino) = self.inode_mapping.back_ref(&key) {
-            return Ok((ino, stat_result));
-        }
-
-        let child_access_handle = match parent_handle.open_child_access_handle(lower_id, filename) {
-            Ok(child_access_handle) => child_access_handle,
-            Err(e) => {
-                self.logger.log_action(
-                    Action::Lookup {
-                        location: Location { parent: parent_handle, name: filename.to_string() },
-                        result: Err(())
-                    }
-                );
-                return Err(format!("Failed to open child access handle: {}", e));
-            }
-        };
-
-        let ino = self.inode_mapping.new_ino();
-        self.inode_mapping.insert_access_handle(&child_access_handle, ino);
-
-        self.logger.log_action(
-            Action::Lookup {
-                location: Location { parent: parent_handle, name: filename.to_string() },
-                result: Ok(child_access_handle)
-            }
-        );
-
-        Ok((ino, stat_result))
-    }
-
     fn readdir_view(
         &self,
         access_handle: AH,
@@ -339,69 +292,11 @@ where
         ino: INodeNo,
         _fh: FileHandle,
         offset: u64,
-        mut reply: ReplyDirectory,
+        reply: ReplyDirectory,
     ) {
         self.assert_same_rights(req, ino);
 
-        let mut offset_of_next_entry = offset + 1;
-
-        if offset < 2 {
-            let entries = vec![
-                (ino.0, FileType::Directory, "."),
-                (1, FileType::Directory, ".."),
-            ];
-
-            for entry in entries.into_iter().skip(offset as usize) {
-                if reply.add(INodeNo(entry.0), offset_of_next_entry, entry.1, entry.2) {
-                    break;
-                }
-                offset_of_next_entry += 1;
-            }
-        }
-
-        let maybe_fd = access_handle.open_owned_fd(
-            OFlag::O_DIRECTORY, Mode::empty()
-        );
-
-        let dir_fd1 = match maybe_fd {
-            Ok(fd) => fd,
-            Err(e) => {
-                println!("readdir: Failed to open inode {}: {}", ino.0, e);
-                reply.error(Errno::from_i32(e as i32));
-                return;
-            }
-        };
-
-        let mut dir = Dir::from_fd(dir_fd1).expect("Failed to create Dir from fd");
-
-        // Skip the first two entries (".", "..") a few lines ahead
-        // if offset is 0 or 1
-        for res_entry in dir.iter().skip(offset as usize) {
-            let entry = res_entry.unwrap();
-            let filename = entry.file_name().to_string_lossy();
-
-            if filename == "." || filename == ".." {
-                continue;
-            }
-
-            let (fuse_ino, stat_result)
-                = self.resolve_child_inode(
-                    access_handle.clone(),
-                    &filename
-            ).expect("Failed to resolve child inode.");
-
-            let fuser_kind = stat_to_fuser_kind(&stat_result);
-
-            if reply.add(fuse_ino, offset_of_next_entry as u64,
-                         fuser_kind, filename.as_ref()) {
-                break;
-            }
-            offset_of_next_entry += 1;
-        }
-
-        self.logger.log_action(Action::DirListing { dir: access_handle });
-
-        reply.ok();
+        access_handle.readdir(req, ino, _fh, offset, reply);
     }
 
     fn assert_same_rights(&self, req: &Request, ino: INodeNo) {
