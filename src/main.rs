@@ -432,6 +432,44 @@ impl FileHandler for SimpleInodeAccessHandle {
 
         reply.opened(file_handle, FopenFlags::FOPEN_DIRECT_IO);
     }
+
+    fn read(
+        &self,
+        _req: &Request,
+        fh: fuser::FileHandle,
+        offset: u64,
+        size: u32,
+        _flags: fuser::OpenFlags,
+        _lock_owner: Option<fuser::LockOwner>,
+        reply: fuser::ReplyData,
+    ) {
+        let open_files = self.open_files.clone();
+        let maybe_fd = open_files.lock().unwrap().get(fh);
+
+        let Some(fd) = maybe_fd else {
+            println!("read: File handle {} not found in open files.", fh.0);
+            reply.error(Errno::EBADF);
+            return;
+        };
+
+        // read the data into a buffer and return it
+        let mut buf = vec![0u8; size as usize];
+        let res = nix::sys::uio::pread(
+            fd.as_fd(), &mut buf, offset as i64);
+
+        self.logger.log_action(Action::Read { file: self.clone() });
+
+        match res {
+            Ok(n) => {
+                reply.data(&buf[..n]);
+            }
+            Err(e) => {
+                println!("read: Failed to pread: {}", e);
+                reply.error(Errno::from_i32(-(e as i32)));
+            }
+        }
+    }
+
 }
 
 struct ViewMapper {

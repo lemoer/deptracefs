@@ -1,4 +1,4 @@
-use fuser::{INodeNo, OpenFlags, ReplyEmpty, ReplyEntry, Request};
+use fuser::{INodeNo, LockOwner, OpenFlags, ReplyData, ReplyEmpty, ReplyEntry, Request};
 use std::ffi::OsStr;
 use fuser::{FileHandle, ReplyDirectory};
 use fuser::Errno;
@@ -51,6 +51,19 @@ pub trait FileHandler {
         _req: &Request,
         _flags: OpenFlags,
         reply: fuser::ReplyOpen,
+    ) {
+        reply.error(Errno::ENOSYS);
+    }
+
+    fn read(
+        &self,
+        _req: &Request,
+        _fh: FileHandle,
+        _offset: u64,
+        _size: u32,
+        _flags: OpenFlags,
+        _lock_owner: Option<LockOwner>,
+        reply: ReplyData,
     ) {
         reply.error(Errno::ENOSYS);
     }
