@@ -24,4 +24,16 @@ pub trait FileHandler {
     ) {
         reply.error(Errno::ENOSYS);
     }
+
+    fn create_child(
+        &self,
+        _req: &Request,
+        _name: &OsStr,
+        _mode: u32,
+        _umask: u32,
+        _flags: i32,
+        reply: fuser::ReplyCreate,
+    ) {
+        reply.error(Errno::ENOSYS);
+    }
 }

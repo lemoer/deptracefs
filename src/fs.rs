@@ -239,7 +239,7 @@ pub struct HelloFS<T: PassthroughMapping, L: Logger> {
     inode_mapping: T,
     logger: L,
 
-    open_files: OpenFiles,
+    open_files: Arc<Mutex<OpenFiles>>,
 
     allow_foreign_access: bool,
     fuse_uid: nix::unistd::Uid,
@@ -256,7 +256,7 @@ impl<
 where
     AH: Clone + ChildBackRef<B> + InodeAccessHandle<BackRefType = B> + LowerRepr,
 {
-    pub fn new(n_threads: usize, inode_mapping: T, allow_foreign_access: bool, logger: L) -> Self {
+    pub fn new(n_threads: usize, inode_mapping: T, allow_foreign_access: bool, logger: L, open_files: Arc<Mutex<OpenFiles>>) -> Self {
         HelloFS {
             reads_per_thread: (0..n_threads)
                 .map(|_| AtomicU64::new(0))
@@ -266,7 +266,7 @@ where
             inode_mapping: inode_mapping,
             logger: logger,
 
-            open_files: OpenFiles::new(),
+            open_files: open_files,
 
             allow_foreign_access: allow_foreign_access,
             fuse_gid: nix::unistd::Gid::current(),
@@ -417,82 +417,7 @@ where
             return;
         };
 
-        let oflag = OFlag::from_bits_truncate(flags);
-        let mode = Mode::from_bits_truncate(mode & !umask);
-
-        let openat_result
-            = parent_handle.with_path_fd(|parent_fd| {
-            nix::fcntl::openat(
-                parent_fd.as_fd(),
-                name,
-                oflag | OFlag::O_CREAT | OFlag::O_CLOEXEC,
-                mode
-            )
-        });
-
-        let name_as_string = name.to_str().unwrap().to_string();
-
-        let fd = match openat_result {
-            Ok(fd) => fd,
-            Err(e) => {
-                self.logger.log_action(Action::Create {
-                    location: Location {
-                        parent: parent_handle,
-                        name: name_as_string
-                    },
-                    result: Err(e as i32)
-                });
-                reply.error(Errno::from_i32(e as i32));
-                return;
-            }
-        };
-
-        let maybe_stat_result = parent_handle.fstat_child(&name_as_string);
-
-        let stat_result = match maybe_stat_result {
-            Ok(stat) => stat,
-            Err(err) => {
-                println!("create: Failed to stat child: {}", err);
-                reply.error(Errno::from_i32(err as i32));
-                return;
-            },
-        };
-
-        let lower_id = LowerInodeId::from_stat_result(&stat_result);
-
-        let access_handle
-            = match parent_handle.open_child_access_handle(lower_id.clone(), &name_as_string) {
-            Ok(res) => res,
-            Err(e) => {
-                println!("create: Failed to resolve just created child: {}", e);
-                reply.error(Errno::from_i32(e as i32));
-                return;
-            }
-        };
-
-        let ino = self.inode_mapping.new_ino();
-        self.inode_mapping.insert_access_handle(&access_handle, ino);
-
-        let fh = self.open_files.insert(fd);
-
-        self.logger.log_action(
-            Action::Create {
-                location: Location {
-                    parent: parent_handle,
-                    name: name_as_string
-                },
-                result: Ok(access_handle)
-            }
-        );
-
-        let fuser_stat = stat_to_fuser_stat(&ino, &stat_result);
-        reply.created(
-            &TTL,
-            &fuser_stat,
-            fuser::Generation(0),
-            fh,
-            FopenFlags::FOPEN_DIRECT_IO
-        );
+        parent_handle.create_child(req, name, mode, umask, flags, reply);
     }
 
     fn getattr(&self, _req: &Request, ino: INodeNo, _fh: Option<FileHandle>, reply: ReplyAttr) {
@@ -716,7 +641,8 @@ where
             }
         };
 
-        let file_handle = self.open_files.insert(owned_fd);
+        let open_files = self.open_files.clone();
+        let file_handle = open_files.lock().unwrap().insert(owned_fd);
 
         reply.opened(file_handle, FopenFlags::FOPEN_DIRECT_IO);
     }
@@ -731,7 +657,8 @@ where
         _flush: bool,
         reply: fuser::ReplyEmpty,
     ) {
-        self.open_files.release(fh);
+        let open_files = self.open_files.clone();
+        open_files.lock().unwrap().release(fh);
         reply.ok();
     }
 
@@ -777,7 +704,8 @@ where
                 }
             },
             Some(access_handle) => {
-                let maybe_fd = self.open_files.get(fh);
+                let open_files = self.open_files.clone();
+                let maybe_fd = open_files.lock().unwrap().get(fh);
 
                 let Some(fd) = maybe_fd else {
                     println!("read: File handle {} not found in open files.", fh.0);
@@ -825,7 +753,8 @@ where
             return;
         };
 
-        let maybe_fd = self.open_files.get(fh);
+        let open_files = self.open_files.clone();
+        let maybe_fd = open_files.lock().unwrap().get(fh);
 
         let Some(fd) = maybe_fd else {
             println!("write: File handle {} not found in open files.", fh.0);

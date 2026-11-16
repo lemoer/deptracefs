@@ -9,6 +9,7 @@ use std::collections::HashMap;
 
 use clap::Parser;
 use fuser::FileType;
+use fuser::FopenFlags;
 use fuser::INodeNo;
 use fuser::MountOption;
 
@@ -23,6 +24,7 @@ use crate::common::args::CommonArgs;
 use crate::fs::TTL;
 use crate::fs::stat_to_fuser_kind;
 use crate::fs::stat_to_fuser_stat;
+use crate::open_files::OpenFiles;
 use crate::resource_tracker::AccessCase;
 use crate::resource_tracker::AccessSource;
 use crate::resource_tracker::ClaimCase;
@@ -72,16 +74,18 @@ struct SimpleInodeAccessHandle {
     view: Arc<View>,
     logger: Arc<Mutex<MyLogger>>,
     inode_mapping: Arc<Mutex<ViewMapper>>,
+    open_files: Arc<Mutex<OpenFiles>>
 }
 
 impl SimpleInodeAccessHandle {
-    fn new(lower_id: LowerInodeId, fd: OwnedFd, view: Arc<View>, logger: Arc<Mutex<MyLogger>>, inode_mapping: Arc<Mutex<ViewMapper>>) -> Self {
+    fn new(lower_id: LowerInodeId, fd: OwnedFd, view: Arc<View>, logger: Arc<Mutex<MyLogger>>, inode_mapping: Arc<Mutex<ViewMapper>>, open_files: Arc<Mutex<OpenFiles>>) -> Self {
         Self {
             fd: Arc::new(Mutex::new(fd)),
             lower_id: lower_id,
             view: view,
             logger: logger,
             inode_mapping: inode_mapping,
+            open_files: open_files,
         }
     }
 }
@@ -128,6 +132,7 @@ impl InodeAccessHandle for SimpleInodeAccessHandle {
             view: self.view.clone(),
             logger: self.logger.clone(),
             inode_mapping: self.inode_mapping.clone(),
+            open_files: self.open_files.clone(),
         })
     }
 }
@@ -276,6 +281,94 @@ impl FileHandler for SimpleInodeAccessHandle {
         self.logger.log_action(Action::DirListing { dir: self.clone() });
 
         reply.ok();
+    }
+
+    fn create_child(
+        &self,
+        _req: &Request,
+        name: &OsStr,
+        mode: u32,
+        umask: u32,
+        flags: i32,
+        reply: fuser::ReplyCreate,
+    ) {
+        let oflag = OFlag::from_bits_truncate(flags);
+        let mode = Mode::from_bits_truncate(mode & !umask);
+
+        let openat_result
+            = self.with_path_fd(|parent_fd| {
+            nix::fcntl::openat(
+                parent_fd.as_fd(),
+                name,
+                oflag | OFlag::O_CREAT | OFlag::O_CLOEXEC,
+                mode
+            )
+        });
+
+        let name_as_string = name.to_str().unwrap().to_string();
+
+        let fd = match openat_result {
+            Ok(fd) => fd,
+            Err(e) => {
+                self.logger.log_action(Action::Create {
+                    location: Location {
+                        parent: self.clone(),
+                        name: name_as_string
+                    },
+                    result: Err(e as i32)
+                });
+                reply.error(Errno::from_i32(e as i32));
+                return;
+            }
+        };
+
+        let maybe_stat_result = self.fstat_child(&name_as_string);
+
+        let stat_result = match maybe_stat_result {
+            Ok(stat) => stat,
+            Err(err) => {
+                println!("create: Failed to stat child: {}", err);
+                reply.error(Errno::from_i32(err as i32));
+                return;
+            },
+        };
+
+        let lower_id = LowerInodeId::from_stat_result(&stat_result);
+
+        let access_handle
+            = match self.open_child_access_handle(lower_id.clone(), &name_as_string) {
+            Ok(res) => res,
+            Err(e) => {
+                println!("create: Failed to resolve just created child: {}", e);
+                reply.error(Errno::from_i32(e as i32));
+                return;
+            }
+        };
+
+        let ino = self.inode_mapping.new_ino();
+        self.inode_mapping.insert_access_handle(&access_handle, ino);
+
+        let open_files = self.open_files.clone();
+        let fh = open_files.lock().unwrap().insert(fd);
+
+        self.logger.log_action(
+            Action::Create {
+                location: Location {
+                    parent: self.clone(),
+                    name: name_as_string
+                },
+                result: Ok(access_handle)
+            }
+        );
+
+        let fuser_stat = stat_to_fuser_stat(&ino, &stat_result);
+        reply.created(
+            &TTL,
+            &fuser_stat,
+            fuser::Generation(0),
+            fh,
+            FopenFlags::FOPEN_DIRECT_IO
+        );
     }
 }
 
@@ -578,6 +671,8 @@ fn main() {
 
     let am_logger = Arc::new(Mutex::new(logger));
 
+    let open_files = Arc::new(Mutex::new(OpenFiles::new()));
+
     let names = vec!["test", "test2"];
     let views = names.into_iter().map(|id| {
         // Open dir fd
@@ -612,6 +707,8 @@ fn main() {
             test_view.clone(),
             am_logger.clone(),
             am_mapping.clone(),
+            open_files.clone(),
+
         );
 
         inner_mapping.insert_access_handle(&access_handle, main_ino);
@@ -629,6 +726,7 @@ fn main() {
         am_mapping,
         args.common_args.allow_foreign_access,
         am_logger,
+        open_files,
     );
 
     fuser::mount(fs, &args.common_args.mount_point, &cfg).unwrap();
