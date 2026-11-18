@@ -1,8 +1,5 @@
 
 use std::ops::Deref;
-use std::os::fd::AsFd;
-use std::os::fd::AsRawFd;
-use std::os::fd::OwnedFd;
 use std::sync::Arc;
 use std::sync::Mutex;
 
@@ -31,13 +28,8 @@ use fuser::ReplyEntry;
 use fuser::Request;
 
 use fuser::WriteFlags;
-use nix::libc;
-use nix::fcntl::OFlag;
 use nix::sys::stat;
-use nix::sys::stat::Mode;
 
-use crate::action::Action;
-use crate::action::LowerRepr;
 use crate::file_handler::FileHandler;
 use crate::open_files::OpenFiles;
 
