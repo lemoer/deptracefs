@@ -89,12 +89,6 @@ pub trait ChildBackRef<K> {
     fn child_back_ref(&self, lower_id: LowerInodeId) -> K;
 }
 
-pub trait Logger {
-    type InodeAccessHandleType: InodeAccessHandle + LowerRepr;
-
-    fn log_action(&self, action: Action<Self::InodeAccessHandleType>);
-}
-
 pub fn stat_to_fuser_kind(stat: &stat::FileStat) -> FileType {
     match stat.st_mode & 0o170000 {
         0o040000 => FileType::Directory,

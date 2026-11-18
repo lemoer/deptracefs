@@ -37,7 +37,7 @@ use crate::fs::stat_to_fuser_stat;
 use crate::helper::maybe_timeornow_to_timespec;
 use crate::open_files::OpenFiles;
 use crate::inode_mapping::{PassthroughMapping, MayHaveBackRef};
-use crate::fs::{LowerInodeId, Logger, ChildBackRef};
+use crate::fs::{LowerInodeId, ChildBackRef};
 use crate::action::{Action, LowerRepr};
 use crate::file_handler::FileHandler;
 use crate::logger::MyLogger;
@@ -46,6 +46,12 @@ use crate::static_dir::GetAttr;
 use fuser::{Request, ReplyEntry};
 use std::ffi::OsStr;
 use fuser::Errno;
+
+pub trait Logger {
+    type InodeAccessHandleType: InodeAccessHandle + LowerRepr;
+
+    fn log_action(&self, action: Action<Self::InodeAccessHandleType>);
+}
 
 pub trait InodeAccessHandle: Sized {
     type BackRefType;

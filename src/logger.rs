@@ -8,7 +8,7 @@ use crate::LowerLookup;
 use crate::PassthroughFile;
 use crate::View;
 use crate::action::Action;
-use crate::fs::Logger;
+use crate::file_types::passthrough_file::Logger;
 use crate::fs::LowerInodeId;
 use crate::resource_tracker::AccessCase;
 use crate::resource_tracker::AccessSource;
