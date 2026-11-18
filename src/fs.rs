@@ -153,60 +153,6 @@ pub trait FileHandlerResolver {
     fn get_file_handler(&self, inode: &INodeNo) -> Option<Self::DerefHandler>;
 }
 
-pub trait InodeAccessHandle: Sized {
-    type BackRefType;
-
-    fn fd_access(&self) -> Arc<Mutex<OwnedFd>>;
-
-    fn open_owned_fd(
-        &self,
-        oflag: OFlag,
-        mode: Mode
-    ) -> nix::Result<OwnedFd>
-    {
-        let fd_access = self.fd_access();
-        let fd = fd_access.lock().unwrap();
-        let path = format!("/proc/self/fd/{}", fd.as_raw_fd());
-
-        let result = nix::fcntl::open(
-            path.as_str(),
-            oflag | OFlag::O_CLOEXEC,
-            mode,
-        );
-        result
-    }
-
-    // with_path_fd() allows to perform short operations on the path fd
-    // without cloning the fd. This is useful for operations like fstat,
-    // where we don't need to keep the fd open after the operation.
-    // It should be be used rarely, because it holds a lock on the mapping
-    // for the duration of the operation, which can block other threads from
-    // accessing the mapping. Furthermore, it is noted that the fd only has
-    // O_PATH, so it cannot be used for operations that require read/write
-    // access to the file, like reading or writing.
-    fn with_path_fd<F, R>(&self, f: F) -> R
-    where
-        F: FnOnce(&OwnedFd) -> R,
-    {
-        let fd_access = self.fd_access();
-        let fd = fd_access.lock().unwrap();
-        f(&fd)
-    }
-
-    fn fstat_child(&self, filename: &str) -> nix::Result<libc::stat> {
-        self.with_path_fd(|parent_fd| {
-            nix::sys::stat::fstatat(
-                parent_fd.as_fd(),
-                filename,
-                nix::fcntl::AtFlags::empty()
-            )
-        })
-    }
-
-    fn open_child_access_handle(&self, lower_id: LowerInodeId, filename: &str) -> Result<Self, i32> ;
-}
-
-
 pub struct HelloFS<T>
 where
     T: Deref + Send + Sync + 'static,
