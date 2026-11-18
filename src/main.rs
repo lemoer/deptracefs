@@ -102,7 +102,7 @@ const HELLO_DIR_ATTR: FileAttr = FileAttr {
 type ViewMapper = InodeMapping<MyFsKey, Arc<dyn MyHandler>>;
 
 #[derive(Clone)]
-pub struct SimpleInodeAccessHandle {
+pub struct PassthroughFile {
     fd: Arc<Mutex<OwnedFd>>,
     lower_id: LowerInodeId,
     view: Arc<View>,
@@ -111,7 +111,7 @@ pub struct SimpleInodeAccessHandle {
     open_files: Arc<Mutex<OpenFiles>>
 }
 
-impl SimpleInodeAccessHandle {
+impl PassthroughFile {
     fn new(
         lower_id: LowerInodeId,
         fd: OwnedFd,
@@ -131,7 +131,7 @@ impl SimpleInodeAccessHandle {
     }
 }
 
-impl MayHaveBackRef<MyFsKey> for SimpleInodeAccessHandle {
+impl MayHaveBackRef<MyFsKey> for PassthroughFile {
     fn get_back_ref(&self) -> Option<MyFsKey> {
         Some(MyFsKey {
             lower_id: self.lower_id.clone(),
@@ -140,13 +140,13 @@ impl MayHaveBackRef<MyFsKey> for SimpleInodeAccessHandle {
     }
 }
 
-impl LowerRepr for SimpleInodeAccessHandle {
+impl LowerRepr for PassthroughFile {
     fn lower_repr(&self) -> String {
         format!("{}", self.lower_id)
     }
 }
 
-impl InodeAccessHandle for SimpleInodeAccessHandle {
+impl InodeAccessHandle for PassthroughFile {
     type BackRefType = MyFsKey;
 
     fn fd_access(&self) -> Arc<Mutex<OwnedFd>> {
@@ -178,13 +178,13 @@ impl InodeAccessHandle for SimpleInodeAccessHandle {
     }
 }
 
-impl GetView for SimpleInodeAccessHandle {
+impl GetView for PassthroughFile {
     fn get_view(&self) -> Arc<View> {
         self.view.clone()
     }
 }
 
-impl SimpleInodeAccessHandle {
+impl PassthroughFile {
     fn resolve_child_inode(
         &self,
         filename: &str
@@ -246,7 +246,7 @@ where
     T: FileHandler + MayHaveBackRef<MyFsKey>,
 {}
 
-impl FileHandler for SimpleInodeAccessHandle {
+impl FileHandler for PassthroughFile {
 
     fn lookup_child(
         &self,
@@ -757,12 +757,12 @@ impl GetAttr for SimpleInodeAccessHandleGetAttr {
 struct View {
     id: ViewId,
 
-    actions: boxcar::Vec<Arc<Action<SimpleInodeAccessHandle>>>,
+    actions: boxcar::Vec<Arc<Action<PassthroughFile>>>,
     resource_user: ResourceUserRef,
 }
 
 impl View {
-    fn consume_action(&self, action: Action<SimpleInodeAccessHandle>) {
+    fn consume_action(&self, action: Action<PassthroughFile>) {
         println!("View {} -> Action: {}", self.id, action);
 
         self.actions.push(Arc::new(action));
@@ -797,7 +797,7 @@ pub struct MyFsKey {
     view_id: ViewId,
 }
 
-impl ChildBackRef<MyFsKey> for SimpleInodeAccessHandle {
+impl ChildBackRef<MyFsKey> for PassthroughFile {
     fn child_back_ref(&self, lower_id: LowerInodeId) -> MyFsKey {
         MyFsKey {
             lower_id,
@@ -861,7 +861,7 @@ fn main() {
             }
         );
 
-        let access_handle = SimpleInodeAccessHandle::new(
+        let access_handle = PassthroughFile::new(
             lower_id,
             lower_fd,
             test_view.clone(),

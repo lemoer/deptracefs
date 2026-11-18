@@ -5,7 +5,7 @@ use std::sync::Mutex;
 
 use crate::GetView;
 use crate::LowerLookup;
-use crate::SimpleInodeAccessHandle;
+use crate::PassthroughFile;
 use crate::View;
 use crate::action::Action;
 use crate::fs::Logger;
@@ -32,7 +32,7 @@ impl MyLogger {
 }
 
 impl Logger for Arc<Mutex<MyLogger>> {
-    type InodeAccessHandleType = SimpleInodeAccessHandle;
+    type InodeAccessHandleType = PassthroughFile;
     fn log_action(&self, action: Action<Self::InodeAccessHandleType>) {
         let view_arc = action.get_view();
         let view = view_arc.as_ref();
@@ -113,9 +113,9 @@ trait TMP {
     fn with_lookup_state_locked<F, R>(&self, parent_lower_id: LowerInodeId, name: &str, f: F) -> R
         where F: FnOnce(&mut ResourceState) -> R;
 
-    fn log_claim(&self, view: &View, claim_case: ClaimCase, action: Action<SimpleInodeAccessHandle>, prefix: &str);
+    fn log_claim(&self, view: &View, claim_case: ClaimCase, action: Action<PassthroughFile>, prefix: &str);
 
-    fn log_access(&self, view: &View, access_case: AccessCase, action: Action<SimpleInodeAccessHandle>, prefix: &str);
+    fn log_access(&self, view: &View, access_case: AccessCase, action: Action<PassthroughFile>, prefix: &str);
 }
 
 impl TMP for Arc<Mutex<MyLogger>> {
@@ -148,7 +148,7 @@ impl TMP for Arc<Mutex<MyLogger>> {
         f(resource_state)
     }
 
-    fn log_claim(&self, view: &View, claim_case: ClaimCase, action: Action<SimpleInodeAccessHandle>, prefix: &str) {
+    fn log_claim(&self, view: &View, claim_case: ClaimCase, action: Action<PassthroughFile>, prefix: &str) {
         match claim_case {
             ClaimCase::AlreadyClaimed => { /* skip */ }
             ClaimCase::JustClaimed { reason, .. } => {
@@ -172,7 +172,7 @@ impl TMP for Arc<Mutex<MyLogger>> {
         }
     }
 
-    fn log_access(&self, view: &View, access_case: AccessCase, action: Action<SimpleInodeAccessHandle>, prefix: &str) {
+    fn log_access(&self, view: &View, access_case: AccessCase, action: Action<PassthroughFile>, prefix: &str) {
         match access_case {
             AccessCase::AccessOther { last_use: LastUse::InRecentRevision, .. } => {
                 /* skip */
