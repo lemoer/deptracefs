@@ -1,6 +1,10 @@
 use std::collections::HashMap;
+use std::ops::Deref;
 use std::sync::{Arc, Mutex};
 use fuser::INodeNo;
+
+use crate::file_handler::FileHandler;
+use crate::fs::FileHandlerResolver;
 
 const MAX_STATIC_FUSE_ENTRIES: u64 = 1000;
 
@@ -64,7 +68,17 @@ impl<
         mapping.access_handles.insert(ino, access_handle);
     }
 
-    fn get_access_handle(&self, inode: &INodeNo) -> Option<AH> {
+}
+
+impl<B, AH> FileHandlerResolver for InodeMapping<B, AH>
+where
+    AH: Clone + Deref + 'static,
+    <AH as Deref>::Target: FileHandler,
+{
+    type Handler = <AH as Deref>::Target;
+    type DerefHandler = AH;
+
+    fn get_file_handler(&self, inode: &INodeNo) -> Option<AH> {
         let mapping = self.0.lock().unwrap();
         mapping
             .access_handles
@@ -73,6 +87,7 @@ impl<
             .map(|handle| handle)
     }
 }
+
 
 pub struct InodeMapping<B, T>(Mutex<InodeMappingData<B, T>>);
 
@@ -92,8 +107,6 @@ where
 pub trait PassthroughMapping: Send + Sync + 'static {
     type InodeAccessHandleType: MayHaveBackRef<Self::BackRefType>;
     type BackRefType: BackRef;
-
-    fn get_access_handle(&self, inode: &INodeNo) -> Option<Self::InodeAccessHandleType>;
 
     fn new_ino(&self) -> INodeNo;
 

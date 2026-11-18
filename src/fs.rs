@@ -39,7 +39,6 @@ use nix::sys::stat::Mode;
 use crate::action::Action;
 use crate::action::LowerRepr;
 use crate::file_handler::FileHandler;
-use crate::inode_mapping::PassthroughMapping;
 use crate::open_files::OpenFiles;
 
 thread_local! {
@@ -147,6 +146,13 @@ impl LowerInodeId {
     }
 }
 
+pub trait FileHandlerResolver {
+    type Handler: FileHandler + ?Sized;
+    type DerefHandler: Deref<Target = Self::Handler>;
+
+    fn get_file_handler(&self, inode: &INodeNo) -> Option<Self::DerefHandler>;
+}
+
 pub trait InodeAccessHandle: Sized {
     type BackRefType;
 
@@ -204,7 +210,7 @@ pub trait InodeAccessHandle: Sized {
 pub struct HelloFS<T>
 where
     T: Deref + Send + Sync + 'static,
-    <T as Deref>::Target: PassthroughMapping,
+    <T as Deref>::Target: FileHandlerResolver,
 {
     reads_per_thread: Vec<AtomicU64>,
     next_thread_index: AtomicUsize,
@@ -218,12 +224,10 @@ where
     fuse_gid: nix::unistd::Gid,
 }
 
-impl<T, FH> HelloFS<T>
+impl<T> HelloFS<T>
 where
     T: Deref + Send + Sync + 'static,
-    <T as Deref>::Target: PassthroughMapping<InodeAccessHandleType = FH>,
-    FH: Deref,
-    FH::Target: FileHandler,
+    <T as Deref>::Target: FileHandlerResolver,
 {
     pub fn new(n_threads: usize, inode_mapping: T, allow_foreign_access: bool, open_files: Arc<Mutex<OpenFiles>>) -> Self {
         HelloFS {
@@ -282,17 +286,15 @@ where
     }
 }
 
-impl<T, FH> Filesystem for HelloFS<T>
+impl<T> Filesystem for HelloFS<T>
 where
     T: Deref + Send + Sync + 'static,
-    <T as Deref>::Target: PassthroughMapping<InodeAccessHandleType = FH>,
-    FH: Deref,
-    FH::Target: FileHandler,
+    <T as Deref>::Target: FileHandlerResolver,
 {
     fn lookup(&self, req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
         self.assert_same_rights(req, parent);
 
-        match self.inode_mapping.get_access_handle(&parent) {
+        match self.inode_mapping.get_file_handler(&parent) {
             None => {
                 if u64::from(parent) == 1 && name.to_str() == Some("hello.txt") {
                     reply.entry(&TTL, &HELLO_TXT_ATTR, fuser::Generation(0));
@@ -332,7 +334,7 @@ where
         self.assert_same_rights_no_ino(req);
 
         let Some(parent_handle)
-            = self.inode_mapping.get_access_handle(&parent)
+            = self.inode_mapping.get_file_handler(&parent)
         else {
             println!("create: Inode {} is not inside a view.", parent.0);
             reply.error(Errno::EPERM);
@@ -353,7 +355,7 @@ where
                 reply.attr(&Duration::ZERO, &attr);
             },
             _ => {
-                let Some(access_handle) = self.inode_mapping.get_access_handle(&ino) else {
+                let Some(access_handle) = self.inode_mapping.get_file_handler(&ino) else {
                     println!("Inode {} not found in mapping.", ino.0);
                     reply.error(Errno::ENOENT);
                     return;
@@ -385,7 +387,7 @@ where
     {
         self.assert_same_rights(req, ino);
 
-        let Some(access_handle) = self.inode_mapping.get_access_handle(&ino) else {
+        let Some(access_handle) = self.inode_mapping.get_file_handler(&ino) else {
             println!("setattr: Inode {} is not inside a view.", ino.0);
             reply.error(Errno::EPERM);
             return;
@@ -420,7 +422,7 @@ where
         self.assert_same_rights(req, ino);
 
         let Some(access_handle)
-            = self.inode_mapping.get_access_handle(&ino)
+            = self.inode_mapping.get_file_handler(&ino)
         else {
             println!("open: Inode {} is not inside a view.", ino.0);
             reply.opened(FileHandle(0), FopenFlags::FOPEN_DIRECT_IO);
@@ -458,7 +460,7 @@ where
     ) {
         self.assert_same_rights(req, ino);
 
-        match self.inode_mapping.get_access_handle(&ino) {
+        match self.inode_mapping.get_file_handler(&ino) {
             None => {
                 println!("read: Inode {} is not inside a view.", ino.0);
                 let thread_idx = THREAD_INDEX.with(|idx| match idx.get() {
@@ -506,7 +508,7 @@ where
     ) {
         self.assert_same_rights(req, ino);
 
-        let Some(access_handle) = self.inode_mapping.get_access_handle(&ino) else {
+        let Some(access_handle) = self.inode_mapping.get_file_handler(&ino) else {
             // Static files are read-only, so we don't allow writes to them
             reply.error(Errno::EPERM);
             return;
@@ -525,7 +527,7 @@ where
     ) {
         self.assert_same_rights(req, ino);
 
-        if let Some(access_handle) = self.inode_mapping.get_access_handle(&ino) {
+        if let Some(access_handle) = self.inode_mapping.get_file_handler(&ino) {
             return access_handle.readdir(req, ino, _fh, offset, reply);
         }
 
@@ -542,7 +544,7 @@ where
         self.assert_same_rights(req, parent);
 
         let Some(parent_access_handle) =
-            self.inode_mapping.get_access_handle(&parent)
+            self.inode_mapping.get_file_handler(&parent)
         else {
             // outside of views, we do not support unlink.
             reply.error(Errno::ENOTSUP);
