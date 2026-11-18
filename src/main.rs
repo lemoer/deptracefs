@@ -25,8 +25,7 @@ use crate::inode_mapping::{PassthroughMapping, InodeMapping};
 use crate::fs::{LowerInodeId, HelloFS, ChildBackRef};
 use crate::action::{Action, LowerRepr};
 use crate::logger::MyLogger;
-use crate::static_dir::{StaticDir,DirEntry};
-
+use crate::file_types::static_dir::{StaticDir,DirEntry};
 use crate::file_types::passthrough_file::PassthroughFile;
 
 
@@ -39,7 +38,6 @@ mod open_files;
 mod action;
 mod file_handler;
 mod logger;
-mod static_dir;
 mod file_types;
 
 #[derive(Parser)]

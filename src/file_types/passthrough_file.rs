@@ -41,7 +41,7 @@ use crate::fs::{LowerInodeId, ChildBackRef};
 use crate::action::{Action, LowerRepr};
 use crate::file_handler::FileHandler;
 use crate::logger::MyLogger;
-use crate::static_dir::GetAttr;
+use crate::file_types::static_dir::GetAttr;
 
 use fuser::{Request, ReplyEntry};
 use std::ffi::OsStr;
