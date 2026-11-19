@@ -77,10 +77,6 @@ const STATS_PER_THREAD_ATTR: FileAttr = FileAttr {
     blksize: 512,
 };
 
-pub trait ChildBackRef<K> {
-    fn child_back_ref(&self, lower_id: LowerInodeId) -> K;
-}
-
 pub fn stat_to_fuser_kind(stat: &stat::FileStat) -> FileType {
     match stat.st_mode & 0o170000 {
         0o040000 => FileType::Directory,

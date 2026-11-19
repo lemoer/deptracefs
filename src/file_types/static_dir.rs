@@ -12,8 +12,6 @@ use fuser::Request;
 
 use crate::fs::TTL;
 use crate::file_handler::FileHandler;
-use crate::inode_mapping::BackRef;
-use crate::inode_mapping::MayHaveBackRef;
 
 pub trait GetAttr: Send + Sync {
     // We insert ino, so the Type does not need to know it's own ino
@@ -118,11 +116,5 @@ impl FileHandler for StaticDir {
 
     fn getattr(&self, _req: &Request, _ino: INodeNo, _fh: Option<FileHandle>, reply: ReplyAttr) {
         reply.attr(&TTL, &self.attr);
-    }
-}
-
-impl<T: BackRef> MayHaveBackRef<T> for StaticDir {
-    fn get_back_ref(&self) -> Option<T> {
-        None
     }
 }

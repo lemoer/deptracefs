@@ -18,12 +18,11 @@ use nix::sys::stat::Mode;
 use crate::common::args::CommonArgs;
 
 use crate::file_handler::FileHandler;
-use crate::inode_mapping::MayHaveBackRef;
 use crate::open_files::OpenFiles;
 use crate::resource_tracker::{ResourceUserAllocater, ResourceUserRef};
 use crate::inode_mapping::{PassthroughMapping, InodeMapping};
-use crate::fs::{LowerInodeId, HelloFS, ChildBackRef};
-use crate::action::{Action, LowerRepr};
+use crate::fs::{LowerInodeId, HelloFS};
+use crate::action::Action;
 use crate::logger::MyLogger;
 use crate::file_types::static_dir::{StaticDir,DirEntry};
 use crate::file_types::passthrough_file::PassthroughFile;
@@ -75,20 +74,18 @@ const HELLO_DIR_ATTR: FileAttr = FileAttr {
     blksize: 512,
 };
 
-trait MyHandler: FileHandler + MayHaveBackRef<MyFsKey> {}
-
-impl<T> MyHandler for T
-where
-    T: FileHandler + MayHaveBackRef<MyFsKey>,
-{}
-
-type ViewMapper = InodeMapping<MyFsKey, Arc<dyn MyHandler>>;
+type ViewMapper = InodeMapping<Arc<dyn FileHandler>>;
 
 struct View {
     id: ViewId,
 
     actions: boxcar::Vec<Arc<Action<LowerInodeId>>>,
     resource_user: ResourceUserRef,
+
+    // We keep track of the access handles for each lower inode ID,
+    // since we only want to maintain one access handle per lower
+    // inode ID.
+    access_handles: Mutex<HashMap<LowerInodeId, Arc<PassthroughFile>>>
 }
 
 impl View {
@@ -96,49 +93,6 @@ impl View {
         println!("View {} -> Action: {}", self.id, action);
 
         self.actions.push(Arc::new(action));
-    }
-}
-
-trait GetView {
-    fn get_view(&self) -> Arc<View>;
-}
-
-impl<AH: LowerRepr + GetView> GetView for Action<AH> {
-    fn get_view(&self) -> Arc<View> {
-        let action_handle = match self {
-            Action::Lookup { location, .. } => &location.parent,
-            Action::Create { location, .. } => &location.parent,
-            Action::Unlink { location, .. } => &location.parent,
-            Action::Read { file } => file,
-            Action::Write { file } => file,
-            Action::DirListing { dir } => dir,
-            Action::SetAttributes { file } => file,
-            Action::Rename { file, .. } => file,
-            Action::Move { file, .. } => file, // or new_parent depending on the intended semantics
-        };
-
-        action_handle.get_view()
-    }
-}
-
-#[derive(Hash, Eq, PartialEq, Clone, Debug)]
-pub struct MyFsKey {
-    lower_id: LowerInodeId,
-    view_id: ViewId,
-}
-
-impl ChildBackRef<MyFsKey> for PassthroughFile {
-    fn child_back_ref(&self, lower_id: LowerInodeId) -> MyFsKey {
-        MyFsKey {
-            lower_id,
-            view_id: self.get_view().id.clone(),
-        }
-    }
-}
-
-impl std::fmt::Display for MyFsKey {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "MyFsKey {{ lower_id: {:?}, view_id: {} }}", self.lower_id, self.view_id)
     }
 }
 
@@ -154,7 +108,7 @@ fn main() {
 
     let mut resource_user_allocater = ResourceUserAllocater::new();
 
-    let inode_mapping: InodeMapping<MyFsKey, Arc<dyn MyHandler>> = InodeMapping::new();
+    let inode_mapping: InodeMapping<Arc<dyn FileHandler>> = InodeMapping::new();
 
     let am_mapping = Arc::new(inode_mapping);
 
@@ -187,12 +141,14 @@ fn main() {
             View {
                 id: id.to_string(),
                 actions: boxcar::Vec::new(),
-                resource_user: resource_user_allocater.allocate()
+                resource_user: resource_user_allocater.allocate(),
+                access_handles: Mutex::new(HashMap::new()),
             }
         );
 
         let access_handle = PassthroughFile::new(
             lower_id,
+            main_ino,
             lower_fd,
             test_view.clone(),
             am_logger.clone(),

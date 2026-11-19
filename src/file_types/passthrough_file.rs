@@ -25,8 +25,6 @@ use nix::unistd::Uid;
 use nix::unistd::fchownat;
 use nix::unistd::ftruncate;
 
-use crate::GetView;
-use crate::MyFsKey;
 use crate::View;
 use crate::ViewMapper;
 use crate::basic_types::Location;
@@ -36,8 +34,8 @@ use crate::fs::stat_to_fuser_kind;
 use crate::fs::stat_to_fuser_stat;
 use crate::helper::maybe_timeornow_to_timespec;
 use crate::open_files::OpenFiles;
-use crate::inode_mapping::{PassthroughMapping, MayHaveBackRef};
-use crate::fs::{LowerInodeId, ChildBackRef};
+use crate::inode_mapping::PassthroughMapping;
+use crate::fs::LowerInodeId;
 use crate::action::{Action, LowerRepr};
 use crate::file_handler::FileHandler;
 use crate::logger::MyLogger;
@@ -52,7 +50,6 @@ pub trait Logger {
 }
 
 pub trait InodeAccessHandle: Sized {
-    type BackRefType;
 
     fn fd_access(&self) -> Arc<Mutex<OwnedFd>>;
 
@@ -100,14 +97,13 @@ pub trait InodeAccessHandle: Sized {
             )
         })
     }
-
-    fn open_child_access_handle(&self, lower_id: LowerInodeId, filename: &str) -> Result<Self, i32> ;
 }
 
 
 #[derive(Clone)]
 pub struct PassthroughFile {
     fd: Arc<Mutex<OwnedFd>>,
+    ino: INodeNo,
     pub lower_id: LowerInodeId, // TODO: Make this private!?
     view: Arc<View>,
     logger: Arc<Mutex<MyLogger>>,
@@ -118,6 +114,7 @@ pub struct PassthroughFile {
 impl PassthroughFile {
     pub fn new(
         lower_id: LowerInodeId,
+        ino: INodeNo,
         fd: OwnedFd,
         view: Arc<View>,
         logger: Arc<Mutex<MyLogger>>,
@@ -126,21 +123,13 @@ impl PassthroughFile {
     ) -> Self {
         Self {
             fd: Arc::new(Mutex::new(fd)),
+            ino: ino,
             lower_id: lower_id,
             view: view,
             logger: logger,
             inode_mapping: inode_mapping,
             open_files: open_files,
         }
-    }
-}
-
-impl MayHaveBackRef<MyFsKey> for PassthroughFile {
-    fn get_back_ref(&self) -> Option<MyFsKey> {
-        Some(MyFsKey {
-            lower_id: self.lower_id.clone(),
-            view_id: self.view.id.clone()
-        })
     }
 }
 
@@ -151,12 +140,14 @@ impl LowerRepr for PassthroughFile {
 }
 
 impl InodeAccessHandle for PassthroughFile {
-    type BackRefType = MyFsKey;
 
     fn fd_access(&self) -> Arc<Mutex<OwnedFd>> {
         self.fd.clone()
     }
 
+}
+
+impl PassthroughFile {
     fn open_child_access_handle(&self, lower_id: LowerInodeId, filename: &str) -> Result<Self, i32> {
         let maybe_fd = self.with_path_fd(|parent_fd| {
             nix::fcntl::openat(
@@ -173,6 +164,7 @@ impl InodeAccessHandle for PassthroughFile {
 
         Ok(Self {
             fd: Arc::new(Mutex::new(fd)),
+            ino: self.inode_mapping.new_ino(),
             lower_id: lower_id,
             view: self.view.clone(),
             logger: self.logger.clone(),
@@ -180,15 +172,7 @@ impl InodeAccessHandle for PassthroughFile {
             open_files: self.open_files.clone(),
         })
     }
-}
 
-impl GetView for PassthroughFile {
-    fn get_view(&self) -> Arc<View> {
-        self.view.clone()
-    }
-}
-
-impl PassthroughFile {
     fn resolve_child_inode(
         &self,
         filename: &str
@@ -202,10 +186,11 @@ impl PassthroughFile {
 
         let lower_id = LowerInodeId::from_stat_result(&stat_result);
 
-        let key = self.child_back_ref(lower_id.clone());
+        let mut access_handles_lock
+             = self.view.access_handles.lock().unwrap();
 
-        if let Some(ino) = self.inode_mapping.back_ref(&key) {
-            return Ok((ino, stat_result));
+        if let Some(child) = access_handles_lock.get(&lower_id) {
+            return Ok((child.ino, stat_result));
         }
 
         let child_access_handle = match self.open_child_access_handle(lower_id.clone(), filename) {
@@ -223,9 +208,10 @@ impl PassthroughFile {
         };
 
         let child_access_handle_arc = Arc::new(child_access_handle.clone());
+        let ino = child_access_handle.ino;
 
-        let ino = self.inode_mapping.new_ino();
-        self.inode_mapping.insert_access_handle(child_access_handle_arc, ino);
+        self.inode_mapping.insert_access_handle(child_access_handle_arc.clone(), ino);
+        access_handles_lock.insert(lower_id.clone(), child_access_handle_arc);
 
         self.logger.log_action(
             &self.view,
@@ -403,10 +389,13 @@ impl FileHandler for PassthroughFile {
             }
         };
 
+        let ino = access_handle.ino;
         let access_handle_arc = Arc::new(access_handle.clone());
 
-        let ino = self.inode_mapping.new_ino();
-        self.inode_mapping.insert_access_handle(access_handle_arc, ino);
+        self.inode_mapping.insert_access_handle(access_handle_arc.clone(), ino);
+        let mut access_handles_lock
+            = self.view.access_handles.lock().unwrap();
+        access_handles_lock.insert(lower_id.clone(), access_handle_arc);
 
         let open_files = self.open_files.clone();
         let fh = open_files.lock().unwrap().insert(fd);
