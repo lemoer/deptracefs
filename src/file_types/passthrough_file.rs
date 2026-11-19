@@ -125,7 +125,7 @@ impl PassthroughFile {
         })
     }
 
-    fn open_child_access_handle(&self, lower_id: LowerInodeId, filename: &str) -> Result<Self, i32> {
+    fn open_child_access_handle(&self, lower_id: LowerInodeId, filename: &str) -> Result<Arc<Self>, i32> {
         let maybe_fd = self.with_path_fd(|parent_fd| {
             nix::fcntl::openat(
                 parent_fd.as_fd(),
@@ -139,7 +139,7 @@ impl PassthroughFile {
             return Err(maybe_fd.unwrap_err() as i32);
         };
 
-        Ok(Self {
+        let child_access_handle = Arc::new(Self {
             fd: Arc::new(Mutex::new(fd)),
             ino: self.inode_mapping.new_ino(),
             lower_id: lower_id,
@@ -147,7 +147,9 @@ impl PassthroughFile {
             logger: self.logger.clone(),
             inode_mapping: self.inode_mapping.clone(),
             open_files: self.open_files.clone(),
-        })
+        });
+
+        Ok(child_access_handle)
     }
 
     fn resolve_child_inode(
@@ -184,11 +186,10 @@ impl PassthroughFile {
             }
         };
 
-        let child_access_handle_arc = Arc::new(child_access_handle.clone());
         let ino = child_access_handle.ino;
 
-        self.inode_mapping.insert_access_handle(child_access_handle_arc.clone(), ino);
-        access_handles_lock.insert(lower_id.clone(), child_access_handle_arc);
+        self.inode_mapping.insert_access_handle(child_access_handle.clone(), ino);
+        access_handles_lock.insert(lower_id.clone(), child_access_handle);
 
         self.logger.log_action(
             &self.view,
@@ -367,12 +368,11 @@ impl FileHandler for PassthroughFile {
         };
 
         let ino = access_handle.ino;
-        let access_handle_arc = Arc::new(access_handle.clone());
 
-        self.inode_mapping.insert_access_handle(access_handle_arc.clone(), ino);
+        self.inode_mapping.insert_access_handle(access_handle.clone(), ino);
         let mut access_handles_lock
             = self.view.access_handles.lock().unwrap();
-        access_handles_lock.insert(lower_id.clone(), access_handle_arc);
+        access_handles_lock.insert(lower_id.clone(), access_handle);
 
         let open_files = self.open_files.clone();
         let fh = open_files.lock().unwrap().insert(fd);
