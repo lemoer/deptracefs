@@ -1,7 +1,7 @@
 
 use std::fmt;
 
-use crate::basic_types::Location;
+use crate::{basic_types::Location, fs::LowerInodeId};
 
 type OkOrErrno = Result<(), i32>;
 type AHOrNothing<AH> = Result<AH, ()>;
@@ -26,6 +26,12 @@ where
 impl<AH: LowerRepr> LowerRepr for Location<AH> {
     fn lower_repr(&self) -> String {
         format!("{}/{}", self.parent.lower_repr(), self.name)
+    }
+}
+
+impl LowerRepr for LowerInodeId {
+    fn lower_repr(&self) -> String {
+        format!("{}", self)
     }
 }
 

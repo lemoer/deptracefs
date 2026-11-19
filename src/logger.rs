@@ -3,9 +3,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::Mutex;
 
-use crate::GetView;
 use crate::LowerLookup;
-use crate::PassthroughFile;
 use crate::View;
 use crate::action::Action;
 use crate::file_types::passthrough_file::Logger;
@@ -32,15 +30,11 @@ impl MyLogger {
 }
 
 impl Logger for Arc<Mutex<MyLogger>> {
-    type InodeAccessHandleType = PassthroughFile;
-    fn log_action(&self, action: Action<Self::InodeAccessHandleType>) {
-        let view_arc = action.get_view();
-        let view = view_arc.as_ref();
-
+    fn log_action(&self, view: &View, action: Action<LowerInodeId>) {
         match action {
             Action::Read { ref file }
             | Action::DirListing { dir: ref file } => {
-                let lower_id = file.lower_id.clone();
+                let lower_id = file.clone();
                 let access_case = self.with_ino_state_locked(lower_id, |state| {
                     state.access(view.resource_user)
                 });
@@ -49,7 +43,7 @@ impl Logger for Arc<Mutex<MyLogger>> {
             }
             Action::Write { ref file }
             | Action::SetAttributes { ref file } => {
-                let lower_id = file.lower_id.clone();
+                let lower_id = file.clone();
                 let claim_case = self.with_ino_state_locked(lower_id, |state| {
                     state.claim(view.resource_user)
                 });
@@ -63,7 +57,7 @@ impl Logger for Arc<Mutex<MyLogger>> {
                 ref location,
                 result: Err(_)
             } => {
-                let parent_lower_id = location.parent.lower_id.clone();
+                let parent_lower_id = location.parent.clone();
                 let access_case = self.with_lookup_state_locked(parent_lower_id, location.name.as_str(), |state| {
                     state.access(view.resource_user)
                 });
@@ -74,14 +68,14 @@ impl Logger for Arc<Mutex<MyLogger>> {
                 ref location,
                 result: Ok(ref file)
             } => {
-                let parent_lower_id = location.parent.lower_id.clone();
+                let parent_lower_id = location.parent.clone();
                 let lookup_claim_case = self.with_lookup_state_locked(parent_lower_id, location.name.as_str(), |state| {
                     state.claim(view.resource_user)
                 });
 
                 self.log_claim(view, lookup_claim_case, action.clone(), "LKP: ");
 
-                let lower_id = file.lower_id.clone();
+                let lower_id = file.clone();
                 let ino_claim_case = self.with_ino_state_locked(lower_id, |state| {
                     state.claim(view.resource_user)
                 });
@@ -92,7 +86,7 @@ impl Logger for Arc<Mutex<MyLogger>> {
                 ref location,
                 result: Ok(())
             } => {
-                let parent_lower_id = location.parent.lower_id.clone();
+                let parent_lower_id = location.parent.clone();
                 let claim_result = self.with_lookup_state_locked(parent_lower_id, location.name.as_str(), |state| {
                     state.claim(view.resource_user)
                 });
@@ -113,9 +107,9 @@ trait TMP {
     fn with_lookup_state_locked<F, R>(&self, parent_lower_id: LowerInodeId, name: &str, f: F) -> R
         where F: FnOnce(&mut ResourceState) -> R;
 
-    fn log_claim(&self, view: &View, claim_case: ClaimCase, action: Action<PassthroughFile>, prefix: &str);
+    fn log_claim(&self, view: &View, claim_case: ClaimCase, action: Action<LowerInodeId>, prefix: &str);
 
-    fn log_access(&self, view: &View, access_case: AccessCase, action: Action<PassthroughFile>, prefix: &str);
+    fn log_access(&self, view: &View, access_case: AccessCase, action: Action<LowerInodeId>, prefix: &str);
 }
 
 impl TMP for Arc<Mutex<MyLogger>> {
@@ -148,7 +142,7 @@ impl TMP for Arc<Mutex<MyLogger>> {
         f(resource_state)
     }
 
-    fn log_claim(&self, view: &View, claim_case: ClaimCase, action: Action<PassthroughFile>, prefix: &str) {
+    fn log_claim(&self, view: &View, claim_case: ClaimCase, action: Action<LowerInodeId>, prefix: &str) {
         match claim_case {
             ClaimCase::AlreadyClaimed => { /* skip */ }
             ClaimCase::JustClaimed { reason, .. } => {
@@ -172,7 +166,7 @@ impl TMP for Arc<Mutex<MyLogger>> {
         }
     }
 
-    fn log_access(&self, view: &View, access_case: AccessCase, action: Action<PassthroughFile>, prefix: &str) {
+    fn log_access(&self, view: &View, access_case: AccessCase, action: Action<LowerInodeId>, prefix: &str) {
         match access_case {
             AccessCase::AccessOther { last_use: LastUse::InRecentRevision, .. } => {
                 /* skip */

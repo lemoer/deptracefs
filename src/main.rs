@@ -87,12 +87,12 @@ type ViewMapper = InodeMapping<MyFsKey, Arc<dyn MyHandler>>;
 struct View {
     id: ViewId,
 
-    actions: boxcar::Vec<Arc<Action<PassthroughFile>>>,
+    actions: boxcar::Vec<Arc<Action<LowerInodeId>>>,
     resource_user: ResourceUserRef,
 }
 
 impl View {
-    fn consume_action(&self, action: Action<PassthroughFile>) {
+    fn consume_action(&self, action: Action<LowerInodeId>) {
         println!("View {} -> Action: {}", self.id, action);
 
         self.actions.push(Arc::new(action));

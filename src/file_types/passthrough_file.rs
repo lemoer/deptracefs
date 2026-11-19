@@ -48,9 +48,7 @@ use std::ffi::OsStr;
 use fuser::Errno;
 
 pub trait Logger {
-    type InodeAccessHandleType: InodeAccessHandle + LowerRepr;
-
-    fn log_action(&self, action: Action<Self::InodeAccessHandleType>);
+    fn log_action(&self, view: &View, action: Action<LowerInodeId>);
 }
 
 pub trait InodeAccessHandle: Sized {
@@ -210,12 +208,13 @@ impl PassthroughFile {
             return Ok((ino, stat_result));
         }
 
-        let child_access_handle = match self.open_child_access_handle(lower_id, filename) {
+        let child_access_handle = match self.open_child_access_handle(lower_id.clone(), filename) {
             Ok(child_access_handle) => child_access_handle,
             Err(e) => {
                 self.logger.log_action(
+                    &self.view,
                     Action::Lookup {
-                        location: Location { parent: self.clone(), name: filename.to_string() },
+                        location: Location { parent: self.lower_id.clone(), name: filename.to_string() },
                         result: Err(())
                     }
                 );
@@ -229,9 +228,10 @@ impl PassthroughFile {
         self.inode_mapping.insert_access_handle(child_access_handle_arc, ino);
 
         self.logger.log_action(
+            &self.view,
             Action::Lookup {
-                location: Location { parent: self.clone(), name: filename.to_string() },
-                result: Ok(child_access_handle)
+                location: Location { parent: self.lower_id.clone(), name: filename.to_string() },
+                result: Ok(lower_id)
             }
         );
 
@@ -333,7 +333,7 @@ impl FileHandler for PassthroughFile {
             offset_of_next_entry += 1;
         }
 
-        self.logger.log_action(Action::DirListing { dir: self.clone() });
+        self.logger.log_action(&self.view, Action::DirListing { dir: self.lower_id.clone() });
 
         reply.ok();
     }
@@ -365,13 +365,16 @@ impl FileHandler for PassthroughFile {
         let fd = match openat_result {
             Ok(fd) => fd,
             Err(e) => {
-                self.logger.log_action(Action::Create {
-                    location: Location {
-                        parent: self.clone(),
-                        name: name_as_string
-                    },
-                    result: Err(e as i32)
-                });
+                self.logger.log_action(
+                    &self.view,
+                    Action::Create {
+                        location: Location {
+                            parent: self.lower_id.clone(),
+                            name: name_as_string
+                        },
+                        result: Err(e as i32)
+                    }
+                );
                 reply.error(Errno::from_i32(e as i32));
                 return;
             }
@@ -409,12 +412,13 @@ impl FileHandler for PassthroughFile {
         let fh = open_files.lock().unwrap().insert(fd);
 
         self.logger.log_action(
+            &self.view,
             Action::Create {
                 location: Location {
-                    parent: self.clone(),
+                    parent: self.lower_id.clone(),
                     name: name_as_string
                 },
-                result: Ok(access_handle)
+                result: Ok(lower_id)
             }
         );
 
@@ -443,13 +447,14 @@ impl FileHandler for PassthroughFile {
         });
 
         let location_access_handle = Location {
-            parent: self.clone(),
+            parent: self.lower_id.clone(),
             name: name.to_str().unwrap().to_string()
         };
 
         match result {
             Ok(()) => {
                 self.logger.log_action(
+                    &self.view,
                     Action::Unlink {
                         location: location_access_handle,
                         result: Ok(())
@@ -459,6 +464,7 @@ impl FileHandler for PassthroughFile {
             },
             Err(errno) => {
                 self.logger.log_action(
+                    &self.view,
                     Action::Unlink {
                         location: location_access_handle,
                         result: Err(errno as i32)
@@ -517,7 +523,7 @@ impl FileHandler for PassthroughFile {
         let res = nix::sys::uio::pread(
             fd.as_fd(), &mut buf, offset as i64);
 
-        self.logger.log_action(Action::Read { file: self.clone() });
+        self.logger.log_action(&self.view, Action::Read { file: self.lower_id.clone() });
 
         match res {
             Ok(n) => {
@@ -558,7 +564,7 @@ impl FileHandler for PassthroughFile {
             Ok(n) => {
                 reply.written(n as u32);
 
-                self.logger.log_action(Action::Write { file: self.clone() });
+                self.logger.log_action(&self.view, Action::Write { file: self.lower_id.clone() });
             }
             Err(e) => {
                 println!("write: Failed to pwrite: {}", e);
@@ -721,7 +727,8 @@ impl FileHandler for PassthroughFile {
         };
 
         self.logger.log_action(
-            Action::SetAttributes { file: self.clone() }
+            &self.view,
+            Action::SetAttributes { file: self.lower_id.clone() }
         );
 
         let fuser_stat = stat_to_fuser_stat(&ino, &stat_result);
