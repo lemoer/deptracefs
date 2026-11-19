@@ -36,7 +36,7 @@ use crate::helper::maybe_timeornow_to_timespec;
 use crate::open_files::OpenFiles;
 use crate::inode_mapping::PassthroughMapping;
 use crate::fs::LowerInodeId;
-use crate::action::{Action, LowerRepr};
+use crate::action::Action;
 use crate::file_handler::FileHandler;
 use crate::logger::MyLogger;
 use crate::file_types::static_dir::GetAttr;
@@ -81,13 +81,6 @@ impl PassthroughFile {
         }
     }
 }
-
-impl LowerRepr for PassthroughFile {
-    fn lower_repr(&self) -> String {
-        format!("{}", self.lower_id)
-    }
-}
-
 
 impl PassthroughFile {
     fn open_owned_fd(
