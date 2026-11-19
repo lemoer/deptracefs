@@ -53,7 +53,7 @@ pub trait Logger {
 pub struct PassthroughFile {
     fd: Arc<Mutex<OwnedFd>>,
     ino: INodeNo,
-    pub lower_id: LowerInodeId, // TODO: Make this private!?
+    lower_id: LowerInodeId,
     view: Arc<View>,
     logger: Arc<Mutex<MyLogger>>,
     inode_mapping: Arc<ViewMapper>,
