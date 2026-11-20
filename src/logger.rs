@@ -32,7 +32,83 @@ impl MyLogger {
             global_ctx: global_context,
         }
     }
+
+    fn with_ino_state<F, R>(&mut self, lower_id: LowerInodeId, f: F) -> R
+    where F: FnOnce(&mut ResourceState) -> R {
+        let resource_state = self
+            .ino_tracker
+            .entry(lower_id)
+            .or_insert_with(|| ResourceState::new_external()); // if this file existed before, we must not have seen it before.
+
+        f(resource_state)
+    }
+
+    fn with_lookup_state<F, R>(&mut self, parent_lower_id: LowerInodeId, name: &str, f: F) -> R
+    where F: FnOnce(&mut ResourceState) -> R {
+        let lower_lookup = LowerLookup {
+            parent: parent_lower_id,
+            name: name.to_string(),
+        };
+
+        let resource_state = self
+            .lookup_tracker
+            .entry(lower_lookup)
+            .or_insert_with(|| ResourceState::new_external());
+
+        f(resource_state)
+    }
+
+    fn log_claim(&self, view: &View, claim_case: ClaimCase, action: Action<LowerInodeId>, prefix: &str) {
+        match claim_case {
+            ClaimCase::AlreadyClaimed => { /* skip */ }
+            ClaimCase::JustClaimed { reason, .. } => {
+                print!("{}", prefix);
+                match reason {
+                    JustClaimedReason::TransferFrom { user, last_use_before_transfer } => {
+                        if let LastUse::InOlderRevision = last_use_before_transfer {
+                            print!("JUMP: ");
+                        }
+                        print!("Claimed after transfer from user {:?} with last use {:?}: ", user, last_use_before_transfer);
+                    }
+                    JustClaimedReason::Reclaim => {
+                        print!("Reclaimed after read by other users: ");
+                    }
+                    JustClaimedReason::InitialClaim => {
+                        print!("Initial claim: ");
+                    }
+                }
+                view.consume_action(action);
+            }
+        }
+    }
+
+    fn log_access(&self, view: &View, access_case: AccessCase, action: Action<LowerInodeId>, prefix: &str) {
+        match access_case {
+            AccessCase::AccessOther { last_use: LastUse::InRecentRevision, .. } => {
+                /* skip */
+            }
+            AccessCase::AccessOther { source, last_use } => {
+                print!("{}", prefix);
+                if let LastUse::InOlderRevision = last_use {
+                    print!("JUMP: ");
+                }
+                match source {
+                    AccessSource::ExternalAccess => {
+                        print!("External access: ");
+                    }
+                    AccessSource::ForeignOwnerAccess { owner } => {
+                        print!("Foreign owner access by {:?}: ", owner);
+                    }
+                }
+                view.consume_action(action);
+            }
+            AccessCase::AccessClaimed => {
+                /* skip */
+            }
+        }
+    }
 }
+
 
 impl Logger for Arc<Mutex<MyLogger>> {
     fn log_action(&self, view: &View, action: Action<LowerInodeId>) {
@@ -119,94 +195,5 @@ impl Logger for Arc<Mutex<MyLogger>> {
                 return;
             }
         };
-    }
-}
-
-trait TMP {
-    fn with_ino_state<F, R>(&mut self, lower_id: LowerInodeId, f: F) -> R
-        where F: FnOnce(&mut ResourceState) -> R;
-
-    fn with_lookup_state<F, R>(&mut self, parent_lower_id: LowerInodeId, name: &str, f: F) -> R
-        where F: FnOnce(&mut ResourceState) -> R;
-
-    fn log_claim(&self, view: &View, claim_case: ClaimCase, action: Action<LowerInodeId>, prefix: &str);
-
-    fn log_access(&self, view: &View, access_case: AccessCase, action: Action<LowerInodeId>, prefix: &str);
-}
-
-impl TMP for MyLogger {
-    fn with_ino_state<F, R>(&mut self, lower_id: LowerInodeId, f: F) -> R
-    where F: FnOnce(&mut ResourceState) -> R {
-        let resource_state = self
-            .ino_tracker
-            .entry(lower_id)
-            .or_insert_with(|| ResourceState::new_external()); // if this file existed before, we must not have seen it before.
-
-        f(resource_state)
-    }
-
-    fn with_lookup_state<F, R>(&mut self, parent_lower_id: LowerInodeId, name: &str, f: F) -> R
-    where F: FnOnce(&mut ResourceState) -> R {
-        let lower_lookup = LowerLookup {
-            parent: parent_lower_id,
-            name: name.to_string(),
-        };
-
-        let resource_state = self
-            .lookup_tracker
-            .entry(lower_lookup)
-            .or_insert_with(|| ResourceState::new_external());
-
-        f(resource_state)
-    }
-
-    fn log_claim(&self, view: &View, claim_case: ClaimCase, action: Action<LowerInodeId>, prefix: &str) {
-        match claim_case {
-            ClaimCase::AlreadyClaimed => { /* skip */ }
-            ClaimCase::JustClaimed { reason, .. } => {
-                print!("{}", prefix);
-                match reason {
-                    JustClaimedReason::TransferFrom { user, last_use_before_transfer } => {
-                        if let LastUse::InOlderRevision = last_use_before_transfer {
-                            print!("JUMP: ");
-                        }
-                        print!("Claimed after transfer from user {:?} with last use {:?}: ", user, last_use_before_transfer);
-                    }
-                    JustClaimedReason::Reclaim => {
-                        print!("Reclaimed after read by other users: ");
-                    }
-                    JustClaimedReason::InitialClaim => {
-                        print!("Initial claim: ");
-                    }
-                }
-                view.consume_action(action);
-            }
-        }
-    }
-
-    fn log_access(&self, view: &View, access_case: AccessCase, action: Action<LowerInodeId>, prefix: &str) {
-        match access_case {
-            AccessCase::AccessOther { last_use: LastUse::InRecentRevision, .. } => {
-                /* skip */
-            }
-            AccessCase::AccessOther { source, last_use } => {
-                print!("{}", prefix);
-                if let LastUse::InOlderRevision = last_use {
-                    print!("JUMP: ");
-                }
-                match source {
-                    AccessSource::ExternalAccess => {
-                        print!("External access: ");
-                    }
-                    AccessSource::ForeignOwnerAccess { owner } => {
-                        print!("Foreign owner access by {:?}: ", owner);
-                    }
-                }
-                view.consume_action(action);
-            }
-            AccessCase::AccessClaimed => {
-                /* skip */
-            }
-        }
     }
 }
