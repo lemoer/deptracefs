@@ -25,6 +25,8 @@ use nix::unistd::Uid;
 use nix::unistd::fchownat;
 use nix::unistd::ftruncate;
 
+use crate::FileData;
+use crate::GlobalContext;
 use crate::View;
 use crate::ViewMapper;
 use crate::basic_types::Location;
@@ -49,12 +51,21 @@ pub trait Logger {
     fn log_action(&self, view: &View, action: Action<LowerInodeId>);
 }
 
+fn open_path_fd(source_fd: &OwnedFd) -> nix::Result<OwnedFd> {
+    let path = format!("/proc/self/fd/{}", source_fd.as_raw_fd());
+    nix::fcntl::open(
+        path.as_str(),
+        OFlag::O_PATH | OFlag::O_CLOEXEC,
+        Mode::empty(),
+    )
+}
+
 #[derive(Clone)]
 pub struct PassthroughFile {
-    fd: Arc<Mutex<OwnedFd>>,
     ino: INodeNo,
-    lower_id: LowerInodeId,
+    file: Arc<FileData>,
     view: Arc<View>,
+    global_ctx: Arc<GlobalContext>,
     logger: Arc<Mutex<MyLogger>>,
     inode_mapping: Arc<ViewMapper>,
     open_files: Arc<Mutex<OpenFiles>>
@@ -62,19 +73,19 @@ pub struct PassthroughFile {
 
 impl PassthroughFile {
     pub fn new(
-        lower_id: LowerInodeId,
         ino: INodeNo,
-        fd: Arc<Mutex<OwnedFd>>,
+        file: Arc<FileData>,
         view: Arc<View>,
+        global_ctx: Arc<GlobalContext>,
         logger: Arc<Mutex<MyLogger>>,
         inode_mapping: Arc<ViewMapper>,
         open_files: Arc<Mutex<OpenFiles>>
     ) -> Self {
         Self {
-            fd: fd,
+            file: file,
             ino: ino,
-            lower_id: lower_id,
             view: view,
+            global_ctx: global_ctx,
             logger: logger,
             inode_mapping: inode_mapping,
             open_files: open_files,
@@ -88,7 +99,7 @@ impl PassthroughFile {
         oflag: OFlag,
         mode: Mode
     ) -> nix::Result<OwnedFd> {
-        let fd = self.fd.lock().unwrap();
+        let fd = self.file.fd.lock().unwrap();
         let path = format!("/proc/self/fd/{}", fd.as_raw_fd());
 
         let result = nix::fcntl::open(
@@ -111,39 +122,16 @@ impl PassthroughFile {
     where
         F: FnOnce(&OwnedFd) -> R,
     {
-        let fd = self.fd.lock().unwrap();
+        let fd = self.file.fd.lock().unwrap();
         f(&fd)
     }
 
-    fn fstat_child(&self, filename: &str) -> nix::Result<libc::stat> {
-        self.with_path_fd(|parent_fd| {
-            nix::sys::stat::fstatat(
-                parent_fd.as_fd(),
-                filename,
-                nix::fcntl::AtFlags::empty()
-            )
-        })
-    }
-
-    fn open_child_access_handle(&self, lower_id: LowerInodeId, filename: &str) -> Result<Arc<Self>, i32> {
-        let maybe_fd = self.with_path_fd(|parent_fd| {
-            nix::fcntl::openat(
-                parent_fd.as_fd(),
-                filename,
-                OFlag::O_PATH | OFlag::O_CLOEXEC,
-                Mode::empty()
-            )
-        });
-
-        let Ok(fd) = maybe_fd else {
-            return Err(maybe_fd.unwrap_err() as i32);
-        };
-
+    fn open_child_access_handle(&self, file: Arc<FileData>, filename: &str) -> Result<Arc<Self>, i32> {
         let child_access_handle = Arc::new(Self {
-            fd: Arc::new(Mutex::new(fd)),
+            file: file,
             ino: self.inode_mapping.new_ino(),
-            lower_id: lower_id,
             view: self.view.clone(),
+            global_ctx: self.global_ctx.clone(),
             logger: self.logger.clone(),
             inode_mapping: self.inode_mapping.clone(),
             open_files: self.open_files.clone(),
@@ -156,9 +144,20 @@ impl PassthroughFile {
         &self,
         filename: &str
     ) -> Result<(INodeNo, stat::FileStat), String> {
-        let maybe_stat_result = self.fstat_child(filename);
+        let maybe_path_fd = self.with_path_fd(|parent_fd| {
+            nix::fcntl::openat(
+                parent_fd.as_fd(),
+                filename,
+                OFlag::O_PATH | OFlag::O_CLOEXEC,
+                Mode::empty()
+            )
+        });
 
-        let stat_result = match maybe_stat_result {
+        let Ok(path_fd) = maybe_path_fd else {
+            return Err("Failed to open child path fd".to_string());
+        };
+
+        let stat_result = match nix::sys::stat::fstat(&path_fd) {
             Ok(stat) => stat,
             Err(_) => return Err("Lower inode stat failed".to_string()),
         };
@@ -172,13 +171,15 @@ impl PassthroughFile {
             return Ok((child.ino, stat_result));
         }
 
-        let child_access_handle = match self.open_child_access_handle(lower_id.clone(), filename) {
+        let file = self.global_ctx.get_file_data(lower_id.clone(), path_fd);
+
+        let child_access_handle = match self.open_child_access_handle(file, filename) {
             Ok(child_access_handle) => child_access_handle,
             Err(e) => {
                 self.logger.log_action(
                     &self.view,
                     Action::Lookup {
-                        location: Location { parent: self.lower_id.clone(), name: filename.to_string() },
+                        location: Location { parent: self.file.lower_id.clone(), name: filename.to_string() },
                         result: Err(())
                     }
                 );
@@ -196,7 +197,7 @@ impl PassthroughFile {
         self.logger.log_action(
             &self.view,
             Action::Lookup {
-                location: Location { parent: self.lower_id.clone(), name: filename.to_string() },
+                location: Location { parent: self.file.lower_id.clone(), name: filename.to_string() },
                 result: Ok(LookupOkResult { lower_id, file_type })
             }
         );
@@ -206,7 +207,7 @@ impl PassthroughFile {
 
     pub fn get_attr_handler(&self) -> SimpleInodeAccessHandleGetAttr {
         SimpleInodeAccessHandleGetAttr {
-            fd: self.fd.clone(),
+            fd: self.file.fd.clone(),
         }
     }
 }
@@ -299,7 +300,7 @@ impl FileHandler for PassthroughFile {
             offset_of_next_entry += 1;
         }
 
-        self.logger.log_action(&self.view, Action::DirListing { dir: self.lower_id.clone() });
+        self.logger.log_action(&self.view, Action::DirListing { dir: self.file.lower_id.clone() });
 
         reply.ok();
     }
@@ -335,7 +336,7 @@ impl FileHandler for PassthroughFile {
                     &self.view,
                     Action::Create {
                         location: Location {
-                            parent: self.lower_id.clone(),
+                            parent: self.file.lower_id.clone(),
                             name: name_as_string
                         },
                         result: Err(e as i32)
@@ -346,7 +347,7 @@ impl FileHandler for PassthroughFile {
             }
         };
 
-        let maybe_stat_result = self.fstat_child(&name_as_string);
+        let maybe_stat_result = nix::sys::stat::fstat(&fd);
 
         let stat_result = match maybe_stat_result {
             Ok(stat) => stat,
@@ -359,8 +360,19 @@ impl FileHandler for PassthroughFile {
 
         let lower_id = LowerInodeId::from_stat_result(&stat_result);
 
+        let path_fd = match open_path_fd(&fd) {
+            Ok(path) => path,
+            Err(err) => {
+                println!("create: Failed to open path fd: {}", err);
+                reply.error(Errno::from_i32(err as i32));
+                return;
+            }
+        };
+
+        let file = self.global_ctx.get_file_data(lower_id.clone(), path_fd);
+
         let access_handle
-            = match self.open_child_access_handle(lower_id.clone(), &name_as_string) {
+            = match self.open_child_access_handle(file, &name_as_string) {
             Ok(res) => res,
             Err(e) => {
                 println!("create: Failed to resolve just created child: {}", e);
@@ -383,7 +395,7 @@ impl FileHandler for PassthroughFile {
             &self.view,
             Action::Create {
                 location: Location {
-                    parent: self.lower_id.clone(),
+                    parent: self.file.lower_id.clone(),
                     name: name_as_string
                 },
                 result: Ok(lower_id)
@@ -415,7 +427,7 @@ impl FileHandler for PassthroughFile {
         });
 
         let location_access_handle = Location {
-            parent: self.lower_id.clone(),
+            parent: self.file.lower_id.clone(),
             name: name.to_str().unwrap().to_string()
         };
 
@@ -491,7 +503,7 @@ impl FileHandler for PassthroughFile {
         let res = nix::sys::uio::pread(
             fd.as_fd(), &mut buf, offset as i64);
 
-        self.logger.log_action(&self.view, Action::Read { file: self.lower_id.clone() });
+        self.logger.log_action(&self.view, Action::Read { file: self.file.lower_id.clone() });
 
         match res {
             Ok(n) => {
@@ -532,7 +544,7 @@ impl FileHandler for PassthroughFile {
             Ok(n) => {
                 reply.written(n as u32);
 
-                self.logger.log_action(&self.view, Action::Write { file: self.lower_id.clone() });
+                self.logger.log_action(&self.view, Action::Write { file: self.file.lower_id.clone() });
             }
             Err(e) => {
                 println!("write: Failed to pwrite: {}", e);
@@ -696,7 +708,7 @@ impl FileHandler for PassthroughFile {
 
         self.logger.log_action(
             &self.view,
-            Action::SetAttributes { file: self.lower_id.clone() }
+            Action::SetAttributes { file: self.file.lower_id.clone() }
         );
 
         let fuser_stat = stat_to_fuser_stat(&ino, &stat_result);

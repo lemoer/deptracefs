@@ -21,11 +21,11 @@ pub struct MyLogger {
     ino_tracker: HashMap<LowerInodeId, ResourceState>,
     lookup_tracker: HashMap<LowerLookup, ResourceState>,
 
-    global_ctx: GlobalContext,
+    global_ctx: Arc<GlobalContext>,
 }
 
 impl MyLogger {
-    pub fn new(global_context: GlobalContext) -> Self {
+    pub fn new(global_context: Arc<GlobalContext>) -> Self {
         Self {
             ino_tracker: HashMap::new(),
             lookup_tracker: HashMap::new(),

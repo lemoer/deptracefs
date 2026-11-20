@@ -1,5 +1,6 @@
 mod common;
 
+use std::os::fd::OwnedFd;
 use std::sync::Arc;
 use std::sync::Mutex;
 
@@ -15,7 +16,7 @@ use fuser::MountOption;
 use nix::fcntl::OFlag;
 use nix::sys::stat::Mode;
 
-use crate::path::DirectoryTree;
+use crate::path::{DirectoryTree, Path};
 use crate::common::args::CommonArgs;
 
 use crate::file_handler::FileHandler;
@@ -90,15 +91,40 @@ struct View {
     access_handles: Mutex<HashMap<LowerInodeId, Arc<PassthroughFile>>>
 }
 
+
+struct FileData {
+    lower_id: LowerInodeId,
+    fd: Arc<Mutex<OwnedFd>>,
+}
+
 struct GlobalContext {
+    // For now, we keep all FD open, so the LowerFileID is a good indicator of the file.
+    // If we close the FDs, we would need a more sophisticated way to track the files,
+    // since the lower file ino might be reused for different files over time, depending
+    // on the lower file system.
+    file_data: Mutex<HashMap<LowerInodeId, Arc<FileData>>>,
+
     directory_tree: DirectoryTree,
 }
 
 impl GlobalContext {
     fn new(root: LowerInodeId) -> Self {
         Self {
+            file_data: Mutex::new(HashMap::new()),
             directory_tree: DirectoryTree::new(root),
+            file_id_generator: FileIDGenerator::new(),
         }
+    }
+
+    fn get_file_data(&self, lower_id: LowerInodeId, path_fd: OwnedFd) -> Arc<FileData> {
+        let mut file_data_lock = self.file_data.lock().unwrap();
+
+        file_data_lock.entry(lower_id.clone()).or_insert_with(|| {
+            Arc::new(FileData {
+                lower_id: lower_id.clone(),
+                fd: Arc::new(Mutex::new(path_fd)),
+            })
+        }).clone()
     }
 }
 
@@ -137,10 +163,10 @@ fn main() {
         .expect(&format!("Could not stat lower path {}", LOWER_PATH));
     let lower_id = LowerInodeId::from_stat_result(&stat);
 
-    let lower_fd_arc = Arc::new(Mutex::new(lower_fd));
+    let global_ctx = Arc::new(GlobalContext::new(lower_id.clone()));
+    let logger = MyLogger::new(global_ctx.clone());
 
-    let global_ctx = GlobalContext::new(lower_id.clone());
-    let logger = MyLogger::new(global_ctx);
+    let file = global_ctx.get_file_data(lower_id.clone(), lower_fd);
 
     let am_logger = Arc::new(Mutex::new(logger));
 
@@ -165,10 +191,10 @@ fn main() {
         );
 
         let access_handle = PassthroughFile::new(
-            lower_id.clone(),
             main_ino,
-            lower_fd_arc.clone(),
+            file.clone(),
             test_view.clone(),
+            global_ctx.clone(),
             am_logger.clone(),
             am_mapping.clone(),
             open_files.clone(),
