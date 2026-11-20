@@ -36,8 +36,20 @@ impl LowerRepr for LowerInodeId {
 }
 
 #[derive(Clone)]
+pub struct LookupOkResult {
+    pub lower_id: LowerInodeId,
+    pub file_type: fuser::FileType,
+}
+
+impl LowerRepr for LookupOkResult {
+    fn lower_repr(&self) -> String {
+        format!("{} ({:?})", self.lower_id.lower_repr(), self.file_type)
+    }
+}
+
+#[derive(Clone)]
 pub enum Action<AH: LowerRepr> {
-    Lookup { location: Location<AH>, result: AHOrNothing<AH> },
+    Lookup { location: Location<AH>, result: AHOrNothing<LookupOkResult> },
     Create { location: Location<AH>, result: AHOrErrno<AH> },
     Unlink { location: Location<AH>, result: OkOrErrno },
     Read { file: AH },

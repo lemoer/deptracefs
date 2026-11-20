@@ -36,7 +36,7 @@ use crate::helper::maybe_timeornow_to_timespec;
 use crate::open_files::OpenFiles;
 use crate::inode_mapping::PassthroughMapping;
 use crate::fs::LowerInodeId;
-use crate::action::Action;
+use crate::action::{Action, LookupOkResult};
 use crate::file_handler::FileHandler;
 use crate::logger::MyLogger;
 use crate::file_types::static_dir::GetAttr;
@@ -64,14 +64,14 @@ impl PassthroughFile {
     pub fn new(
         lower_id: LowerInodeId,
         ino: INodeNo,
-        fd: OwnedFd,
+        fd: Arc<Mutex<OwnedFd>>,
         view: Arc<View>,
         logger: Arc<Mutex<MyLogger>>,
         inode_mapping: Arc<ViewMapper>,
         open_files: Arc<Mutex<OpenFiles>>
     ) -> Self {
         Self {
-            fd: Arc::new(Mutex::new(fd)),
+            fd: fd,
             ino: ino,
             lower_id: lower_id,
             view: view,
@@ -191,11 +191,13 @@ impl PassthroughFile {
         self.inode_mapping.insert_access_handle(child_access_handle.clone(), ino);
         access_handles_lock.insert(lower_id.clone(), child_access_handle);
 
+        let file_type = stat_to_fuser_kind(&stat_result);
+
         self.logger.log_action(
             &self.view,
             Action::Lookup {
                 location: Location { parent: self.lower_id.clone(), name: filename.to_string() },
-                result: Ok(lower_id)
+                result: Ok(LookupOkResult { lower_id, file_type })
             }
         );
 

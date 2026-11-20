@@ -15,6 +15,7 @@ use fuser::MountOption;
 use nix::fcntl::OFlag;
 use nix::sys::stat::Mode;
 
+use crate::path::DirectoryTree;
 use crate::common::args::CommonArgs;
 
 use crate::file_handler::FileHandler;
@@ -38,6 +39,7 @@ mod action;
 mod file_handler;
 mod logger;
 mod file_types;
+mod path;
 
 #[derive(Parser)]
 #[command(version, author = "Christopher Berner")]
@@ -88,6 +90,18 @@ struct View {
     access_handles: Mutex<HashMap<LowerInodeId, Arc<PassthroughFile>>>
 }
 
+struct GlobalContext {
+    directory_tree: DirectoryTree,
+}
+
+impl GlobalContext {
+    fn new(root: LowerInodeId) -> Self {
+        Self {
+            directory_tree: DirectoryTree::new(root),
+        }
+    }
+}
+
 impl View {
     fn consume_action(&self, action: Action<LowerInodeId>) {
         println!("View {} -> Action: {}", self.id, action);
@@ -112,7 +126,21 @@ fn main() {
 
     let am_mapping = Arc::new(inode_mapping);
 
-    let logger = MyLogger::new();
+    // Open dir fd
+    let lower_path = std::path::Path::new(LOWER_PATH);
+    let lower_fd = nix::fcntl::open(
+        lower_path,
+        OFlag::O_PATH | OFlag::O_CLOEXEC,
+        Mode::empty()
+    ).unwrap();
+    let stat = nix::sys::stat::fstat(&lower_fd)
+        .expect(&format!("Could not stat lower path {}", LOWER_PATH));
+    let lower_id = LowerInodeId::from_stat_result(&stat);
+
+    let lower_fd_arc = Arc::new(Mutex::new(lower_fd));
+
+    let global_ctx = GlobalContext::new(lower_id.clone());
+    let logger = MyLogger::new(global_ctx);
 
     let am_logger = Arc::new(Mutex::new(logger));
 
@@ -123,16 +151,6 @@ fn main() {
     let names = vec!["test", "test2"];
 
     for id in names {
-        // Open dir fd
-        let lower_path = std::path::Path::new(LOWER_PATH);
-        let lower_fd = nix::fcntl::open(
-            lower_path,
-            OFlag::O_PATH | OFlag::O_CLOEXEC,
-            Mode::empty()
-        ).unwrap();
-        let stat = nix::sys::stat::fstat(&lower_fd)
-            .expect(&format!("Could not stat lower path {}", LOWER_PATH));
-        let lower_id = LowerInodeId::from_stat_result(&stat);
 
         // Inode mapping for the root directory of the lower filesystem
         let main_ino = am_mapping.new_ino();
@@ -147,9 +165,9 @@ fn main() {
         );
 
         let access_handle = PassthroughFile::new(
-            lower_id,
+            lower_id.clone(),
             main_ino,
-            lower_fd,
+            lower_fd_arc.clone(),
             test_view.clone(),
             am_logger.clone(),
             am_mapping.clone(),
