@@ -171,7 +171,12 @@ impl PassthroughFile {
             return Ok((child.ino, stat_result));
         }
 
-        let file = self.global_ctx.get_file_data(lower_id.clone(), path_fd);
+        let file = self.global_ctx.get_file_data(
+            self.file.lower_id.clone(),
+            filename,
+            lower_id.clone(),
+            path_fd
+        );
 
         let child_access_handle = match self.open_child_access_handle(file, filename) {
             Ok(child_access_handle) => child_access_handle,
@@ -369,7 +374,12 @@ impl FileHandler for PassthroughFile {
             }
         };
 
-        let file = self.global_ctx.get_file_data(lower_id.clone(), path_fd);
+        let file = self.global_ctx.get_file_data(
+            self.file.lower_id.clone(),
+            &name_as_string,
+            lower_id.clone(),
+            path_fd
+        );
 
         let access_handle
             = match self.open_child_access_handle(file, &name_as_string) {
