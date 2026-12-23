@@ -723,7 +723,7 @@ impl FileHandler for PassthroughFile {
     ) {
         let mode = Mode::from_bits_truncate(mode & !umask); 
 
-        let open_pathfd_res: Result<_, NixErrno>
+        let res: Result<_, NixErrno>
             = self.with_path_fd(|fd| {
             nix::sys::stat::mkdirat(fd, name, mode)?;
 
@@ -741,7 +741,7 @@ impl FileHandler for PassthroughFile {
 
         let name_as_string = name_to_string(name);
 
-        let (path_fd, stat) = match open_pathfd_res {
+        let (path_fd, stat) = match res {
             Ok((path_fd, stat)) => (path_fd, stat),
             Err(e) => {
                 self.logger.log_action(
