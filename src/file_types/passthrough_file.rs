@@ -327,7 +327,7 @@ impl FileHandler for PassthroughFile {
             nix::fcntl::openat(
                 parent_fd.as_fd(),
                 name,
-                oflag | OFlag::O_CREAT | OFlag::O_CLOEXEC,
+                oflag | OFlag::O_CREAT | OFlag::O_CLOEXEC | OFlag::O_EXCL,
                 mode
             )
         });
