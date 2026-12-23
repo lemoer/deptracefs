@@ -1,8 +1,9 @@
 use std::sync::Mutex;
 use std::collections::HashMap;
 
-use crate::basic_types::{Location, Path};
-use crate::fs::LowerInodeId;
+use crate::basic_types::Location;
+use crate::basic_types::LowerInodeId;
+use crate::basic_types::Path;
 
 enum DirLocation {
     Location(Location<LowerInodeId>),

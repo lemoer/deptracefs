@@ -9,11 +9,10 @@ use std::sync::Mutex;
 use crate::GlobalContext;
 use crate::LowerLookup;
 use crate::action::Action;
+use crate::action::ActionProcessor;
 use crate::action::LookupOkResult;
-use crate::basic_types::Location;
+use crate::action::UserId;
 use crate::analysis::directory_tree::DirectoryTree;
-use crate::file_types::passthrough_file::{ActionProcessor, UserId};
-use crate::fs::LowerInodeId;
 use crate::analysis::resource_tracker::AccessCase;
 use crate::analysis::resource_tracker::AccessSource;
 use crate::analysis::resource_tracker::ClaimCase;
@@ -22,6 +21,8 @@ use crate::analysis::resource_tracker::LastUse;
 use crate::analysis::resource_tracker::ResourceState;
 use crate::analysis::resource_tracker::ResourceUserAllocater;
 use crate::analysis::resource_tracker::ResourceUserRef;
+use crate::basic_types::Location;
+use crate::basic_types::LowerInodeId;
 
 fn consume_action(user: &UserId, action: Action) {
     println!("User {} -> Action: {}", user, action);

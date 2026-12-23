@@ -31,28 +31,24 @@ use crate::View;
 use crate::ViewMapper;
 use crate::basic_types::Location;
 
-use crate::fs::TTL;
-use crate::fs::stat_to_fuser_kind;
-use crate::fs::stat_to_fuser_stat;
+use crate::action::Action;
+use crate::action::ActionProcessor;
+use crate::action::LookupOkResult;
+use crate::basic_types::LowerInodeId;
 use crate::helper::maybe_timeornow_to_timespec;
-use crate::open_files::OpenFiles;
-use crate::inode_mapping::PassthroughMapping;
-use crate::fs::LowerInodeId;
-use crate::action::{Action, LookupOkResult};
-use crate::file_handler::FileHandler;
+use crate::lower::fs::TTL;
+use crate::lower::fs::stat_to_fuser_kind;
+use crate::lower::fs::stat_to_fuser_stat;
+use crate::lower::file_handler::FileHandler;
+use crate::lower::file_types::static_dir::GetAttr;
+use crate::lower::inode_mapping::PassthroughMapping;
+use crate::lower::open_files::OpenFiles;
 use crate::analysis::action_processor::MyActionProcessor;
-use crate::file_types::static_dir::GetAttr;
 
 use fuser::{Request, ReplyEntry};
 use std::ffi::OsStr;
 use fuser::Errno;
 use nix::errno::Errno as NixErrno;
-
-pub type UserId = String;
-
-pub trait ActionProcessor {
-    fn process(&self, user: UserId, action: Action);
-}
 
 fn name_to_string(name: &OsStr) -> String {
     name.to_string_lossy().to_string()

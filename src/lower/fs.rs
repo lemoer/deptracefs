@@ -30,8 +30,8 @@ use fuser::Request;
 use fuser::WriteFlags;
 use nix::sys::stat;
 
-use crate::file_handler::FileHandler;
-use crate::open_files::OpenFiles;
+use crate::lower::file_handler::FileHandler;
+use crate::lower::open_files::OpenFiles;
 
 thread_local! {
     static THREAD_INDEX: Cell<Option<usize>> = const { Cell::new(None) };
@@ -106,27 +106,6 @@ pub fn stat_to_fuser_stat(fuse_ino: &INodeNo, stat: &stat::FileStat) -> FileAttr
     }
 }
 
-
-#[derive(Eq, Hash, PartialEq, Clone, Debug)]
-pub struct LowerInodeId {
-    dev: u64,
-    ino: u64
-}
-
-impl std::fmt::Display for LowerInodeId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "LID({},{})", self.dev, self.ino)
-    }
-}
-
-impl LowerInodeId {
-    pub fn from_stat_result(stat: &stat::FileStat) -> Self {
-        LowerInodeId {
-            dev: stat.st_dev,
-            ino: stat.st_ino,
-        }
-    }
-}
 
 pub trait FileHandlerResolver {
     type Handler: FileHandler + ?Sized;

@@ -1,7 +1,14 @@
 
 use std::fmt;
 
-use crate::{basic_types::Location, fs::LowerInodeId};
+use crate::basic_types::{Location, LowerInodeId};
+
+
+pub type UserId = String;
+
+pub trait ActionProcessor {
+    fn process(&self, user: UserId, action: Action);
+}
 
 type OkOrErrno = Result<(), i32>;
 type OrNothing<T> = Result<T, ()>;

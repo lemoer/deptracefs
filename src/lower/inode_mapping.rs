@@ -3,8 +3,8 @@ use std::ops::Deref;
 use std::sync::Mutex;
 use fuser::INodeNo;
 
-use crate::file_handler::FileHandler;
-use crate::fs::FileHandlerResolver;
+use crate::lower::file_handler::FileHandler;
+use crate::lower::fs::FileHandlerResolver;
 
 const MAX_STATIC_FUSE_ENTRIES: u64 = 1000;
 

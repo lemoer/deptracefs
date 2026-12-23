@@ -18,23 +18,20 @@ use nix::sys::stat::Mode;
 
 use crate::common::args::CommonArgs;
 
-use crate::file_handler::FileHandler;
-use crate::open_files::OpenFiles;
-use crate::inode_mapping::{PassthroughMapping, InodeMapping};
-use crate::fs::{LowerInodeId, DepTraceFS};
 use crate::analysis::action_processor::MyActionProcessor;
-use crate::file_types::static_dir::{StaticDir,DirEntry};
-use crate::file_types::passthrough_file::PassthroughFile;
+use crate::basic_types::LowerInodeId;
+use crate::lower::file_handler::FileHandler;
+use crate::lower::open_files::OpenFiles;
+use crate::lower::inode_mapping::{PassthroughMapping, InodeMapping};
+use crate::lower::fs::DepTraceFS;
+use crate::lower::file_types::static_dir::{StaticDir,DirEntry};
+use crate::lower::file_types::passthrough_file::PassthroughFile;
 
 mod analysis;
 mod basic_types;
 mod helper;
-mod inode_mapping;
-mod fs;
-mod open_files;
+mod lower;
 mod action;
-mod file_handler;
-mod file_types;
 
 #[derive(Parser)]
 #[command(version, author = "Christopher Berner")]

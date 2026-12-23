@@ -10,8 +10,8 @@ use fuser::ReplyAttr;
 use fuser::ReplyEntry;
 use fuser::Request;
 
-use crate::fs::TTL;
-use crate::file_handler::FileHandler;
+use crate::lower::fs::TTL;
+use crate::lower::file_handler::FileHandler;
 
 pub trait GetAttr: Send + Sync {
     // We insert ino, so the Type does not need to know it's own ino
