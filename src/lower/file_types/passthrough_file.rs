@@ -26,7 +26,7 @@ use nix::unistd::fchownat;
 use nix::unistd::ftruncate;
 
 use crate::FileData;
-use crate::GlobalContext;
+use crate::LowerContext;
 use crate::View;
 use crate::ViewMapper;
 use crate::basic_types::Location;
@@ -68,7 +68,7 @@ pub struct PassthroughFile {
     ino: INodeNo,
     file: Arc<FileData>,
     view: Arc<View>,
-    global_ctx: Arc<GlobalContext>,
+    global_ctx: Arc<LowerContext>,
     action_processor: Arc<Mutex<MyActionProcessor>>,
     inode_mapping: Arc<ViewMapper>,
     open_files: Arc<Mutex<OpenFiles>>
@@ -79,7 +79,7 @@ impl PassthroughFile {
         ino: INodeNo,
         file: Arc<FileData>,
         view: Arc<View>,
-        global_ctx: Arc<GlobalContext>,
+        global_ctx: Arc<LowerContext>,
         action_processor: Arc<Mutex<MyActionProcessor>>,
         inode_mapping: Arc<ViewMapper>,
         open_files: Arc<Mutex<OpenFiles>>

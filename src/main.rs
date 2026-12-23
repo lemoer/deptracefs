@@ -85,7 +85,7 @@ struct FileData {
     fd: Arc<Mutex<OwnedFd>>,
 }
 
-struct GlobalContext {
+struct LowerContext {
     // For now, we keep all FD open, so the LowerFileID is a good indicator of the file.
     // If we close the FDs, we would need a more sophisticated way to track the files,
     // since the lower file ino might be reused for different files over time, depending
@@ -94,7 +94,7 @@ struct GlobalContext {
     root_file: Arc<FileData>,
 }
 
-impl GlobalContext {
+impl LowerContext {
     fn new(root: LowerInodeId, root_fd: OwnedFd) -> Self {
         let root_file = Arc::new(FileData {
             lower_id: root.clone(),
@@ -147,7 +147,7 @@ fn init_fs(
 
     let global_ctx
         = Arc::new(
-            GlobalContext::new(lower_id.clone(), lower_fd));
+            LowerContext::new(lower_id.clone(), lower_fd));
     let action_processor
         = MyActionProcessor::new(
             global_ctx.root_file.lower_id.clone()
