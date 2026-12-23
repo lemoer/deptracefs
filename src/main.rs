@@ -84,7 +84,7 @@ type ViewMapper = InodeMapping<Arc<dyn FileHandler>>;
 struct View {
     id: ViewId,
 
-    actions: boxcar::Vec<Arc<Action<LowerInodeId>>>,
+    actions: boxcar::Vec<Arc<Action>>,
     resource_user: ResourceUserRef,
 
     // We keep track of the access handles for each lower inode ID,
@@ -162,7 +162,7 @@ impl GlobalContext {
 }
 
 impl View {
-    fn consume_action(&self, action: Action<LowerInodeId>) {
+    fn consume_action(&self, action: Action) {
         println!("View {} -> Action: {}", self.id, action);
 
         self.actions.push(Arc::new(action));

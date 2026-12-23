@@ -4,8 +4,8 @@ use std::fmt;
 use crate::{basic_types::Location, fs::LowerInodeId};
 
 type OkOrErrno = Result<(), i32>;
-type AHOrNothing<AH> = Result<AH, ()>;
-type AHOrErrno<AH> = Result<AH, i32>;
+type OrNothing<T> = Result<T, ()>;
+type OrErrno<T> = Result<T, i32>;
 
 pub trait LowerRepr {
     fn lower_repr(&self) -> String;
@@ -47,21 +47,23 @@ impl LowerRepr for LookupOkResult {
     }
 }
 
+type LID = LowerInodeId;
+
 #[derive(Clone)]
-pub enum Action<AH: LowerRepr> {
-    Lookup { location: Location<AH>, result: AHOrNothing<LookupOkResult> },
-    Create { location: Location<AH>, result: AHOrErrno<AH> },
-    Unlink { location: Location<AH>, result: OkOrErrno },
-    Read { file: AH },
-    Write { file: AH },
-    DirListing { dir: AH },
-    SetAttributes { file: AH },
-    MakeDirectory { location: Location<AH>, result: AHOrErrno<LowerInodeId> },
-    Rename { file: AH, new_name: String },
-    Move { file: AH, new_parent: AH },
+pub enum Action {
+    Lookup { location: Location<LID>, result: OrNothing<LookupOkResult> },
+    Create { location: Location<LID>, result: OrErrno<LID> },
+    Unlink { location: Location<LID>, result: OkOrErrno },
+    Read { file: LID },
+    Write { file: LID },
+    DirListing { dir: LID },
+    SetAttributes { file: LID },
+    MakeDirectory { location: Location<LID>, result: OrErrno<LID> },
+    Rename { file: LID, new_name: String },
+    Move { file: LID, new_parent: LID },
 }
 
-impl<AH: LowerRepr> fmt::Display for Action<AH> {
+impl fmt::Display for Action {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Action::Lookup { location, result } => {

@@ -49,7 +49,7 @@ use fuser::Errno;
 use nix::errno::Errno as NixErrno;
 
 pub trait Logger {
-    fn log_action(&self, view: &View, action: Action<LowerInodeId>);
+    fn log_action(&self, view: &View, action: Action);
 }
 
 fn open_path_fd(source_fd: &OwnedFd) -> nix::Result<OwnedFd> {
