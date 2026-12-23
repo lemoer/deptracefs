@@ -92,6 +92,39 @@ impl PassthroughFile {
             open_files: open_files,
         }
     }
+
+    fn ensure_child_is_registered(
+        &self,
+        name_as_string: String,
+        path_fd: OwnedFd,
+        lower_id: &LowerInodeId
+    ) -> INodeNo {
+
+        let mut view_access_handles_lock
+             = self.view.access_handles.lock().unwrap();
+
+        if let Some(child)
+            = view_access_handles_lock.get(&lower_id) {
+            return child.ino;
+        }
+
+        let file = self.global_ctx.get_file_data(
+            self.file.lower_id.clone(),
+            &name_as_string,
+            lower_id.clone(),
+            path_fd
+        );
+
+        let access_handle
+            = self.new_child_access_handle(file);
+        let ino = access_handle.ino;
+
+        // two ways to access the access_handle, so we insert them into these hashmaps
+        self.inode_mapping.insert_access_handle(access_handle.clone(), ino);
+
+        view_access_handles_lock.insert(lower_id.clone(), access_handle);
+        ino
+    }
 }
 
 fn name_to_string(name: &OsStr) -> String {
@@ -173,26 +206,11 @@ impl PassthroughFile {
 
         let lower_id = LowerInodeId::from_stat_result(&stat);
 
-        let mut view_access_handles_lock
-             = self.view.access_handles.lock().unwrap();
-
-        if let Some(child) = view_access_handles_lock.get(&lower_id) {
-            return Ok((child.ino, stat));
-        }
-
-        let file = self.global_ctx.get_file_data(
-            self.file.lower_id.clone(),
-            filename,
-            lower_id.clone(),
-            path_fd
+        let ino = self.ensure_child_is_registered(
+            filename.to_string(),
+            path_fd,
+            &lower_id
         );
-
-        let child_access_handle = self.new_child_access_handle(file);
-
-        let ino = child_access_handle.ino;
-
-        self.inode_mapping.insert_access_handle(child_access_handle.clone(), ino);
-        view_access_handles_lock.insert(lower_id.clone(), child_access_handle);
 
         let file_type = stat_to_fuser_kind(&stat);
 
@@ -371,20 +389,11 @@ impl FileHandler for PassthroughFile {
             }
         };
 
-        let file = self.global_ctx.get_file_data(
-            self.file.lower_id.clone(),
-            &name_as_string,
-            lower_id.clone(),
-            path_fd
+        let ino = self.ensure_child_is_registered(
+            name_as_string.clone(),
+            path_fd,
+            &lower_id
         );
-
-        let access_handle = self.new_child_access_handle(file);
-        let ino = access_handle.ino;
-
-        self.inode_mapping.insert_access_handle(access_handle.clone(), ino);
-        let mut access_handles_lock
-            = self.view.access_handles.lock().unwrap();
-        access_handles_lock.insert(lower_id.clone(), access_handle);
 
         let open_files = self.open_files.clone();
         let fh = open_files.lock().unwrap().insert(fd);
@@ -762,22 +771,11 @@ impl FileHandler for PassthroughFile {
 
         let lower_id = LowerInodeId::from_stat_result(&stat);
 
-        let file = self.global_ctx.get_file_data(
-            self.file.lower_id.clone(),
-            &name_as_string,
-            lower_id.clone(),
-            path_fd
+        let ino = self.ensure_child_is_registered(
+            name_as_string,
+            path_fd,
+            &lower_id
         );
-
-        let access_handle = self.new_child_access_handle(file);
-        let ino = access_handle.ino;
-
-        // two ways to access the access_handle, so we insert them into these hashmaps
-        self.inode_mapping.insert_access_handle(access_handle.clone(), ino);
-
-        let mut view_access_handles_lock
-             = self.view.access_handles.lock().unwrap();
-        view_access_handles_lock.insert(lower_id.clone(), access_handle);
 
         self.logger.log_action(
             &self.view,
