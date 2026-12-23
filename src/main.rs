@@ -149,7 +149,7 @@ fn main() {
     let lower_id = LowerInodeId::from_stat_result(&stat);
 
     let global_ctx = Arc::new(GlobalContext::new(lower_id.clone(), lower_fd));
-    let action_processor = MyActionProcessor::new(global_ctx.clone());
+    let action_processor = MyActionProcessor::new(global_ctx.root_file.lower_id.clone());
 
     let root_file = global_ctx.root_file.clone();
 

@@ -6,7 +6,6 @@ use crate::analysis::file_id::FileRef;
 use std::sync::Arc;
 use std::sync::Mutex;
 
-use crate::GlobalContext;
 use crate::LowerLookup;
 use crate::action::Action;
 use crate::action::ActionProcessor;
@@ -49,13 +48,12 @@ pub struct MyActionProcessor {
 }
 
 impl MyActionProcessor {
-    pub fn new(global_context: Arc<GlobalContext>) -> Self {
+    pub fn new(root_lower_id: LowerInodeId) -> Self {
         Self {
             ino_tracker: HashMap::new(),
             lookup_tracker: HashMap::new(),
 
-            directory_tree: DirectoryTree::new(
-                global_context.root_file.lower_id.clone()),
+            directory_tree: DirectoryTree::new(root_lower_id),
             file_id_generator: FileIDGenerator::new(),
             file_analysis_states: HashMap::new(),
             user_states: HashMap::new(),
