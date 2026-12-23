@@ -52,6 +52,10 @@ pub trait Logger {
     fn log_action(&self, view: &View, action: Action);
 }
 
+fn name_to_string(name: &OsStr) -> String {
+    name.to_string_lossy().to_string()
+}
+
 fn open_path_fd(source_fd: &OwnedFd) -> nix::Result<OwnedFd> {
     let path = format!("/proc/self/fd/{}", source_fd.as_raw_fd());
     nix::fcntl::open(
@@ -93,6 +97,18 @@ impl PassthroughFile {
         }
     }
 
+    fn new_child_passthrough_file(&self, file: Arc<FileData>) -> Arc<Self> {
+        Arc::new(Self {
+            file: file,
+            ino: self.inode_mapping.new_ino(),
+            view: self.view.clone(),
+            global_ctx: self.global_ctx.clone(),
+            logger: self.logger.clone(),
+            inode_mapping: self.inode_mapping.clone(),
+            open_files: self.open_files.clone(),
+        })
+    }
+
     fn ensure_child_is_registered(
         &self,
         name_as_string: String,
@@ -125,13 +141,7 @@ impl PassthroughFile {
         view_access_handles_lock.insert(lower_id.clone(), access_handle);
         ino
     }
-}
 
-fn name_to_string(name: &OsStr) -> String {
-    name.to_string_lossy().to_string()
-}
-
-impl PassthroughFile {
     fn open_owned_fd(
         &self,
         oflag: OFlag,
@@ -162,18 +172,6 @@ impl PassthroughFile {
     {
         let fd = self.file.fd.lock().unwrap();
         f(&fd)
-    }
-
-    fn new_child_passthrough_file(&self, file: Arc<FileData>) -> Arc<Self> {
-        Arc::new(Self {
-            file: file,
-            ino: self.inode_mapping.new_ino(),
-            view: self.view.clone(),
-            global_ctx: self.global_ctx.clone(),
-            logger: self.logger.clone(),
-            inode_mapping: self.inode_mapping.clone(),
-            open_files: self.open_files.clone(),
-        })
     }
 
     fn resolve_child_inode(
