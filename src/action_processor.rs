@@ -17,6 +17,10 @@ use crate::resource_tracker::JustClaimedReason;
 use crate::resource_tracker::LastUse;
 use crate::resource_tracker::ResourceState;
 
+fn consume_action(view: &View, action: Action) {
+    println!("View {} -> Action: {}", view.id, action);
+}
+
 pub struct MyActionProcessor {
     ino_tracker: HashMap<LowerInodeId, ResourceState>,
     lookup_tracker: HashMap<LowerLookup, ResourceState>,
@@ -77,7 +81,7 @@ impl MyActionProcessor {
                         print!("Initial claim: ");
                     }
                 }
-                view.consume_action(action);
+                consume_action(view, action);
             }
         }
     }
@@ -100,7 +104,7 @@ impl MyActionProcessor {
                         print!("Foreign owner access by {:?}: ", owner);
                     }
                 }
-                view.consume_action(action);
+                consume_action(view, action);
             }
             AccessCase::AccessClaimed => {
                 /* skip */

@@ -25,7 +25,6 @@ use crate::open_files::OpenFiles;
 use crate::resource_tracker::{ResourceUserAllocater, ResourceUserRef};
 use crate::inode_mapping::{PassthroughMapping, InodeMapping};
 use crate::fs::{LowerInodeId, HelloFS};
-use crate::action::Action;
 use crate::action_processor::MyActionProcessor;
 use crate::file_types::static_dir::{StaticDir,DirEntry};
 use crate::file_types::passthrough_file::PassthroughFile;
@@ -84,7 +83,6 @@ type ViewMapper = InodeMapping<Arc<dyn FileHandler>>;
 struct View {
     id: ViewId,
 
-    actions: boxcar::Vec<Arc<Action>>,
     resource_user: ResourceUserRef,
 
     // We keep track of the access handles for each lower inode ID,
@@ -161,14 +159,6 @@ impl GlobalContext {
     }
 }
 
-impl View {
-    fn consume_action(&self, action: Action) {
-        println!("View {} -> Action: {}", self.id, action);
-
-        self.actions.push(Arc::new(action));
-    }
-}
-
 fn main() {
     let args = Args::parse();
     env_logger::init();
@@ -217,7 +207,6 @@ fn main() {
         let test_view = Arc::new(
             View {
                 id: id.to_string(),
-                actions: boxcar::Vec::new(),
                 resource_user: resource_user_allocater.allocate(),
                 access_handles: Mutex::new(HashMap::new()),
             }
