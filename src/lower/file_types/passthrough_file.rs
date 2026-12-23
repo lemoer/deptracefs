@@ -26,7 +26,7 @@ use nix::unistd::fchownat;
 use nix::unistd::ftruncate;
 
 use crate::FileData;
-use crate::LowerContext;
+use crate::lower::context::LowerContext;
 use crate::View;
 use crate::ViewMapper;
 use crate::basic_types::Location;
