@@ -116,7 +116,7 @@ impl PassthroughFile {
         );
 
         let access_handle
-            = self.new_child_access_handle(file);
+            = self.new_child_passthrough_file(file);
         let ino = access_handle.ino;
 
         // two ways to access the access_handle, so we insert them into these hashmaps
@@ -164,7 +164,7 @@ impl PassthroughFile {
         f(&fd)
     }
 
-    fn new_child_access_handle(&self, file: Arc<FileData>) -> Arc<Self> {
+    fn new_child_passthrough_file(&self, file: Arc<FileData>) -> Arc<Self> {
         Arc::new(Self {
             file: file,
             ino: self.inode_mapping.new_ino(),
