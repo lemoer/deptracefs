@@ -28,7 +28,6 @@ use crate::file_types::passthrough_file::PassthroughFile;
 
 mod analysis;
 mod basic_types;
-mod resource_tracker;
 mod helper;
 mod inode_mapping;
 mod fs;

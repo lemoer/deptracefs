@@ -4,3 +4,4 @@ pub mod action_processor;
 // analysis module itself.
 mod directory_tree;
 mod file_id;
+mod resource_tracker;

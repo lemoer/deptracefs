@@ -3,7 +3,6 @@ use std::collections::HashMap;
 
 use crate::analysis::file_id::FileIDGenerator;
 use crate::analysis::file_id::FileRef;
-use crate::resource_tracker::{ResourceUserAllocater, ResourceUserRef};
 use std::sync::Arc;
 use std::sync::Mutex;
 
@@ -15,12 +14,14 @@ use crate::basic_types::Location;
 use crate::analysis::directory_tree::DirectoryTree;
 use crate::file_types::passthrough_file::{ActionProcessor, UserId};
 use crate::fs::LowerInodeId;
-use crate::resource_tracker::AccessCase;
-use crate::resource_tracker::AccessSource;
-use crate::resource_tracker::ClaimCase;
-use crate::resource_tracker::JustClaimedReason;
-use crate::resource_tracker::LastUse;
-use crate::resource_tracker::ResourceState;
+use crate::analysis::resource_tracker::AccessCase;
+use crate::analysis::resource_tracker::AccessSource;
+use crate::analysis::resource_tracker::ClaimCase;
+use crate::analysis::resource_tracker::JustClaimedReason;
+use crate::analysis::resource_tracker::LastUse;
+use crate::analysis::resource_tracker::ResourceState;
+use crate::analysis::resource_tracker::ResourceUserAllocater;
+use crate::analysis::resource_tracker::ResourceUserRef;
 
 fn consume_action(user: &UserId, action: Action) {
     println!("User {} -> Action: {}", user, action);
