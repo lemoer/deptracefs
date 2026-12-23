@@ -25,7 +25,7 @@ use nix::unistd::Uid;
 use nix::unistd::fchownat;
 use nix::unistd::ftruncate;
 
-use crate::FileData;
+use crate::lower::context::FileData;
 use crate::lower::context::LowerContext;
 use crate::lower::view::View;
 use crate::lower::view::ViewMapper;

@@ -1,15 +1,9 @@
 mod common;
 
-use std::os::fd::OwnedFd;
-use std::sync::Arc;
-use std::sync::Mutex;
-
 use clap::Parser;
 use fuser::MountOption;
 
 use crate::common::args::CommonArgs;
-
-use crate::basic_types::LowerInodeId;
 
 mod analysis;
 mod basic_types;
@@ -26,11 +20,6 @@ struct Args {
 
 
 const LOWER_PATH: &str = "/tmp/lower";
-
-struct FileData {
-    lower_id: LowerInodeId,
-    fd: Arc<Mutex<OwnedFd>>,
-}
 
 fn main() {
     let args = Args::parse();

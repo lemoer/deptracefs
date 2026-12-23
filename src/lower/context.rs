@@ -2,7 +2,11 @@ use std::collections::HashMap;
 use std::os::fd::OwnedFd;
 use std::sync::{Arc, Mutex};
 use crate::basic_types::LowerInodeId;
-use crate::FileData;
+
+pub struct FileData {
+    pub lower_id: LowerInodeId,
+    pub fd: Arc<Mutex<OwnedFd>>,
+}
 
 pub struct LowerContext {
     // For now, we keep all FD open, so the LowerFileID is a good indicator of the file.
@@ -12,7 +16,6 @@ pub struct LowerContext {
     file_data: Mutex<HashMap<LowerInodeId, Arc<FileData>>>,
     root_file: Arc<FileData>,
 }
-
 
 impl LowerContext {
     pub fn new(root: LowerInodeId, root_fd: OwnedFd) -> Self {
