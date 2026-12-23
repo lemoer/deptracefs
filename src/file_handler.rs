@@ -106,4 +106,15 @@ pub trait FileHandler: Send + Sync {
     ) {
         reply.error(Errno::ENOSYS);
     }
+
+    fn mkdir(
+        &self,
+        _req: &Request,
+        _name: &OsStr,
+        _mode: u32,
+        _umask: u32,
+        reply: ReplyEntry,
+    ) {
+        reply.error(Errno::ENOSYS);
+    }
 }

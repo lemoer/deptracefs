@@ -12,12 +12,12 @@
 - getattr()
 - setattr()
 - release()
+- mkdir()
 
 ## Not implemented yet
 
 - readlink()
 - mknod()
-- mkdir()
 - rmdir()
 - symlink()
 - rename()

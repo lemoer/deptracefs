@@ -56,6 +56,7 @@ pub enum Action<AH: LowerRepr> {
     Write { file: AH },
     DirListing { dir: AH },
     SetAttributes { file: AH },
+    MakeDirectory { location: Location<AH>, result: AHOrErrno<LowerInodeId> },
     Rename { file: AH, new_name: String },
     Move { file: AH, new_parent: AH },
 }
@@ -89,6 +90,9 @@ impl<AH: LowerRepr> fmt::Display for Action<AH> {
             }
             Action::Unlink { location, result } => {
                 write!(f, "Unlink {} -> {:?}", location.lower_repr(), result)
+            }
+            Action::MakeDirectory { location, result } => {
+                write!(f, "MakeDirectory {} -> {:?}", location.lower_repr(), result)
             }
         }
     }

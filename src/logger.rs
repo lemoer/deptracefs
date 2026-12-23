@@ -122,6 +122,15 @@ impl Logger for Arc<Mutex<MyLogger>> {
             } => {
                 self_guard.global_ctx.directory_tree.learn_directory(lower_id.clone(), location.clone());
             }
+            Action::MakeDirectory {
+                ref location,
+                result: Ok(ref lower_id)
+            } => {
+                self_guard.global_ctx.directory_tree.learn_directory(
+                    lower_id.clone(),
+                    location.clone()
+                );
+            }
             _ => {}
         }
 

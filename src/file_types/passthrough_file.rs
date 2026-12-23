@@ -94,6 +94,10 @@ impl PassthroughFile {
     }
 }
 
+fn name_to_string(name: &OsStr) -> String {
+    name.to_string_lossy().to_string()
+}
+
 impl PassthroughFile {
     fn open_owned_fd(
         &self,
@@ -707,6 +711,88 @@ impl FileHandler for PassthroughFile {
 
         let fuser_stat = stat_to_fuser_stat(&ino, &stat_result);
         reply.attr(&TTL, &fuser_stat);
+    }
+
+    fn mkdir(
+        &self,
+        _req: &Request,
+        name: &OsStr,
+        mode: u32,
+        umask: u32,
+        reply: ReplyEntry,
+    ) {
+        let mode = Mode::from_bits_truncate(mode & !umask); 
+
+        let open_pathfd_res: Result<_, NixErrno>
+            = self.with_path_fd(|fd| {
+            nix::sys::stat::mkdirat(fd, name, mode)?;
+
+            let path_fd = nix::fcntl::openat(
+                fd.as_fd(),
+                name,
+                OFlag::O_PATH | OFlag::O_CLOEXEC,
+                Mode::empty()
+            )?;
+
+            let stat = nix::sys::stat::fstat(&path_fd)?;
+
+            Ok((path_fd, stat))
+        });
+
+        let name_as_string = name_to_string(name);
+
+        let (path_fd, stat) = match open_pathfd_res {
+            Ok((path_fd, stat)) => (path_fd, stat),
+            Err(e) => {
+                self.logger.log_action(
+                    &self.view,
+                    Action::MakeDirectory { 
+                        location: Location {
+                            parent: self.file.lower_id.clone(),
+                            name: name_as_string
+                        },
+                        result: Err(e as i32),
+                    }
+                );
+
+                reply.error(Errno::from_i32(e as i32));
+                return;
+            }
+        };
+
+        let lower_id = LowerInodeId::from_stat_result(&stat);
+
+        let file = self.global_ctx.get_file_data(
+            self.file.lower_id.clone(),
+            &name_as_string,
+            lower_id.clone(),
+            path_fd
+        );
+
+        let access_handle = self.new_child_access_handle(file);
+        let ino = access_handle.ino;
+
+        // two ways to access the access_handle, so we insert them into these hashmaps
+        self.inode_mapping.insert_access_handle(access_handle.clone(), ino);
+
+        let mut view_access_handles_lock
+             = self.view.access_handles.lock().unwrap();
+        view_access_handles_lock.insert(lower_id.clone(), access_handle);
+
+        self.logger.log_action(
+            &self.view,
+            Action::MakeDirectory { 
+                location: Location {
+                    parent: self.file.lower_id.clone(),
+                    name: name_to_string(name)
+                },
+                result: Ok(lower_id)
+            }
+        );
+
+        let attr = stat_to_fuser_stat(&ino, &stat);
+
+        reply.entry(&TTL, &attr, fuser::Generation(0));
     }
 }
 

@@ -481,4 +481,26 @@ where
 
         parent_access_handle.unlink_child(req, name, reply);
     }
+
+    fn mkdir(
+        &self,
+        req: &Request,
+        parent: INodeNo,
+        name: &OsStr,
+        mode: u32,
+        umask: u32,
+        reply: ReplyEntry,
+    ) {
+        self.assert_same_rights(req, parent);
+
+        let Some(parent_access_handle) =
+            self.inode_mapping.get_file_handler(&parent)
+        else {
+            // outside of views, we do not support mkdir.
+            reply.error(Errno::ENOTSUP);
+            return;
+        };
+
+        parent_access_handle.mkdir(req, name, mode, umask, reply);
+    }
 }
