@@ -8,6 +8,7 @@ use crate::LowerLookup;
 use crate::View;
 use crate::action::Action;
 use crate::action::LookupOkResult;
+use crate::basic_types::Location;
 use crate::file_types::passthrough_file::ActionProcessor;
 use crate::fs::LowerInodeId;
 use crate::resource_tracker::AccessCase;
@@ -113,23 +114,57 @@ impl MyActionProcessor {
     }
 }
 
+struct DirectoryTreeChange {
+    location: Location<LowerInodeId>,
+    lower_id: LowerInodeId,
+}
+
+fn dir_tree_change(action: &Action) -> Option<DirectoryTreeChange> {
+    match action {
+        Action::Lookup {
+            location,
+            result: Ok(LookupOkResult {
+                lower_id,
+                file_type: fuser::FileType::Directory
+            })
+        } | Action::MakeDirectory {
+            location,
+            result: Ok(lower_id)
+        } => {
+            // Handle directory change
+            let change = DirectoryTreeChange {
+                lower_id: lower_id.clone(),
+                location: location.clone(),
+            };
+            Some(change)
+        }
+        Action::Lookup { // File lookups or failed directory lookups
+            ..
+        } => None,
+        Action::MakeDirectory {
+            result: Err(_),
+            ..
+        } => None,
+        Action::Create { .. } => None,
+        Action::Move { .. } => todo!(),
+        Action::Rename { .. } => todo!(),
+        Action::SetAttributes { .. } => None,
+        Action::Unlink { .. } => None,
+        Action::Read { .. } => None,
+        Action::DirListing { .. } => None,
+        Action::Write { .. } => None,
+    }
+}
 
 impl ActionProcessor for Arc<Mutex<MyActionProcessor>> {
     fn process(&self, view: &View, action: Action) {
         let mut self_guard = self.lock().unwrap();
 
-        // Handle directory tree changes
-        match action {
-            Action::Lookup {
-                ref location,
-                result: Ok(LookupOkResult { ref lower_id, file_type: fuser::FileType::Directory })
-            } | Action::MakeDirectory {
-                ref location,
-                result: Ok(ref lower_id)
-            } => {
-                self_guard.global_ctx.directory_tree.learn_directory(lower_id.clone(), location.clone());
-            }
-            _ => {}
+        if let Some(change) = dir_tree_change(&action) {
+            self_guard.global_ctx.directory_tree.learn_directory(
+                change.lower_id,
+                change.location,
+            );
         }
 
         // Handle access and claim tracking
