@@ -6,7 +6,6 @@ use crate::analysis::file_id::FileRef;
 use std::sync::Arc;
 use std::sync::Mutex;
 
-use crate::LowerLookup;
 use crate::action::Action;
 use crate::action::ActionProcessor;
 use crate::action::LookupOkResult;
@@ -22,6 +21,13 @@ use crate::analysis::resource_tracker::ResourceUserAllocater;
 use crate::analysis::resource_tracker::ResourceUserRef;
 use crate::basic_types::Location;
 use crate::basic_types::LowerInodeId;
+
+#[derive(Eq, Hash, PartialEq, Clone)]
+struct LowerLookup {
+    parent: LowerInodeId,
+    name: String
+}
+
 
 fn consume_action(user: &UserId, action: Action) {
     println!("User {} -> Action: {}", user, action);

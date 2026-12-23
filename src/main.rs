@@ -43,12 +43,6 @@ struct Args {
 
 type ViewId = String;
 
-#[derive(Eq, Hash, PartialEq, Clone)]
-struct LowerLookup {
-    parent: LowerInodeId,
-    name: String
-}
-
 const LOWER_PATH: &str = "/tmp/lower";
 
 const HELLO_DIR_ATTR: FileAttr = FileAttr {
