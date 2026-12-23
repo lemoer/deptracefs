@@ -123,17 +123,11 @@ impl ActionProcessor for Arc<Mutex<MyActionProcessor>> {
             Action::Lookup {
                 ref location,
                 result: Ok(LookupOkResult { ref lower_id, file_type: fuser::FileType::Directory })
-            } => {
-                self_guard.global_ctx.directory_tree.learn_directory(lower_id.clone(), location.clone());
-            }
-            Action::MakeDirectory {
+            } | Action::MakeDirectory {
                 ref location,
                 result: Ok(ref lower_id)
             } => {
-                self_guard.global_ctx.directory_tree.learn_directory(
-                    lower_id.clone(),
-                    location.clone()
-                );
+                self_guard.global_ctx.directory_tree.learn_directory(lower_id.clone(), location.clone());
             }
             _ => {}
         }
