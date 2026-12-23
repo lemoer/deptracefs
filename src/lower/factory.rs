@@ -20,8 +20,7 @@ use crate::lower::file_types::static_dir::{StaticDir, DirEntry};
 use crate::lower::file_types::passthrough_file::PassthroughFile;
 use crate::lower::inode_mapping::PassthroughMapping;
 use crate::lower::open_files::OpenFiles;
-
-use crate::View;
+use crate::lower::view::View;
 
 const HELLO_DIR_ATTR: FileAttr = FileAttr {
     ino: INodeNo::ROOT,

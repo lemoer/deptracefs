@@ -4,17 +4,12 @@ use std::os::fd::OwnedFd;
 use std::sync::Arc;
 use std::sync::Mutex;
 
-use std::collections::HashMap;
-
 use clap::Parser;
 use fuser::MountOption;
 
 use crate::common::args::CommonArgs;
 
 use crate::basic_types::LowerInodeId;
-use crate::lower::file_handler::FileHandler;
-use crate::lower::file_types::passthrough_file::PassthroughFile;
-use crate::lower::inode_mapping::InodeMapping;
 
 mod analysis;
 mod basic_types;
@@ -29,20 +24,8 @@ struct Args {
     common_args: CommonArgs,
 }
 
-type ViewId = String;
 
 const LOWER_PATH: &str = "/tmp/lower";
-
-type ViewMapper = InodeMapping<Arc<dyn FileHandler>>;
-
-struct View {
-    id: ViewId,
-
-    // We keep track of the access handles for each lower inode ID,
-    // since we only want to maintain one access handle per lower
-    // inode ID.
-    access_handles: Mutex<HashMap<LowerInodeId, Arc<PassthroughFile>>>
-}
 
 struct FileData {
     lower_id: LowerInodeId,
