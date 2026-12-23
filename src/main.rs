@@ -20,7 +20,6 @@ use crate::common::args::CommonArgs;
 
 use crate::file_handler::FileHandler;
 use crate::open_files::OpenFiles;
-use crate::resource_tracker::{ResourceUserAllocater, ResourceUserRef};
 use crate::inode_mapping::{PassthroughMapping, InodeMapping};
 use crate::fs::{LowerInodeId, HelloFS};
 use crate::analysis::action_processor::MyActionProcessor;
@@ -77,8 +76,6 @@ type ViewMapper = InodeMapping<Arc<dyn FileHandler>>;
 
 struct View {
     id: ViewId,
-
-    resource_user: ResourceUserRef,
 
     // We keep track of the access handles for each lower inode ID,
     // since we only want to maintain one access handle per lower
@@ -140,8 +137,6 @@ fn main() {
 
     cfg.acl = fuser::SessionACL::All;
 
-    let mut resource_user_allocater = ResourceUserAllocater::new();
-
     let inode_mapping: InodeMapping<Arc<dyn FileHandler>> = InodeMapping::new();
 
     let am_mapping = Arc::new(inode_mapping);
@@ -178,7 +173,6 @@ fn main() {
         let test_view = Arc::new(
             View {
                 id: id.to_string(),
-                resource_user: resource_user_allocater.allocate(),
                 access_handles: Mutex::new(HashMap::new()),
             }
         );

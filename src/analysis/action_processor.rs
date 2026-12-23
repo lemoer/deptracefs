@@ -1,18 +1,19 @@
 
 use std::collections::HashMap;
+
 use crate::analysis::file_id::FileIDGenerator;
 use crate::analysis::file_id::FileRef;
+use crate::resource_tracker::{ResourceUserAllocater, ResourceUserRef};
 use std::sync::Arc;
 use std::sync::Mutex;
 
 use crate::GlobalContext;
 use crate::LowerLookup;
-use crate::View;
 use crate::action::Action;
 use crate::action::LookupOkResult;
 use crate::basic_types::Location;
 use crate::analysis::directory_tree::DirectoryTree;
-use crate::file_types::passthrough_file::ActionProcessor;
+use crate::file_types::passthrough_file::{ActionProcessor, UserId};
 use crate::fs::LowerInodeId;
 use crate::resource_tracker::AccessCase;
 use crate::resource_tracker::AccessSource;
@@ -21,8 +22,12 @@ use crate::resource_tracker::JustClaimedReason;
 use crate::resource_tracker::LastUse;
 use crate::resource_tracker::ResourceState;
 
-fn consume_action(view: &View, action: Action) {
-    println!("View {} -> Action: {}", view.id, action);
+fn consume_action(user: &UserId, action: Action) {
+    println!("User {} -> Action: {}", user, action);
+}
+
+struct UserState {
+    resource_user: ResourceUserRef,
 }
 
 struct FileAnalysisState {
@@ -37,6 +42,8 @@ pub struct MyActionProcessor {
     directory_tree: DirectoryTree,
     file_id_generator: FileIDGenerator,
     file_analysis_states: HashMap<LowerInodeId, FileAnalysisState>,
+    user_states: HashMap<UserId, UserState>,
+    resource_user_allocater: ResourceUserAllocater,
 }
 
 impl MyActionProcessor {
@@ -49,6 +56,8 @@ impl MyActionProcessor {
                 global_context.root_file.lower_id.clone()),
             file_id_generator: FileIDGenerator::new(),
             file_analysis_states: HashMap::new(),
+            user_states: HashMap::new(),
+            resource_user_allocater: ResourceUserAllocater::new(),
         }
     }
 
@@ -77,7 +86,7 @@ impl MyActionProcessor {
         f(resource_state)
     }
 
-    fn log_claim(&self, view: &View, claim_case: ClaimCase, action: Action, prefix: &str) {
+    fn log_claim(&self, user: &UserId, claim_case: ClaimCase, action: Action, prefix: &str) {
         match claim_case {
             ClaimCase::AlreadyClaimed => { /* skip */ }
             ClaimCase::JustClaimed { reason, .. } => {
@@ -96,12 +105,12 @@ impl MyActionProcessor {
                         print!("Initial claim: ");
                     }
                 }
-                consume_action(view, action);
+                consume_action(user, action);
             }
         }
     }
 
-    fn log_access(&self, view: &View, access_case: AccessCase, action: Action, prefix: &str) {
+    fn log_access(&self, user: &UserId, access_case: AccessCase, action: Action, prefix: &str) {
         match access_case {
             AccessCase::AccessOther { last_use: LastUse::InRecentRevision, .. } => {
                 /* skip */
@@ -119,12 +128,20 @@ impl MyActionProcessor {
                         print!("Foreign owner access by {:?}: ", owner);
                     }
                 }
-                consume_action(view, action);
+                consume_action(user, action);
             }
             AccessCase::AccessClaimed => {
                 /* skip */
             }
         }
+    }
+
+    fn ensure_user_state(&mut self, user: UserId) -> &mut UserState {
+        self.user_states
+            .entry(user)
+            .or_insert_with(|| UserState {
+                resource_user: self.resource_user_allocater.allocate(),
+            })
     }
 }
 
@@ -207,7 +224,7 @@ fn file_location_info(action: &Action) -> Option<FileLocationInfo> {
 }
 
 impl ActionProcessor for Arc<Mutex<MyActionProcessor>> {
-    fn process(&self, view: &View, action: Action) {
+    fn process(&self, user: UserId, action: Action) {
         let mut self_guard = self.lock().unwrap();
 
         if let Some(change) = dir_tree_change(&action) {
@@ -253,25 +270,30 @@ impl ActionProcessor for Arc<Mutex<MyActionProcessor>> {
                 });
         }
 
+        let user_state = self_guard.ensure_user_state(
+            user.clone()
+        );
+        let resource_user = user_state.resource_user;
+
         // Handle access and claim tracking
         match action {
             Action::Read { ref file }
             | Action::DirListing { dir: ref file } => {
                 let lower_id = file.clone();
                 let access_case = self_guard.with_ino_state(lower_id, |state| {
-                    state.access(view.resource_user)
+                    state.access(resource_user)
                 });
 
-                self_guard.log_access(view, access_case, action, "INO: ");
+                self_guard.log_access(&user, access_case, action, "INO: ");
             }
             Action::Write { ref file }
             | Action::SetAttributes { ref file } => {
                 let lower_id = file.clone();
                 let claim_case = self_guard.with_ino_state(lower_id, |state| {
-                    state.claim(view.resource_user)
+                    state.claim(resource_user)
                 });
 
-                self_guard.log_claim(view, claim_case, action, "INO: ");
+                self_guard.log_claim(&user, claim_case, action, "INO: ");
             }
             Action::Lookup {
                 ref location,
@@ -282,13 +304,13 @@ impl ActionProcessor for Arc<Mutex<MyActionProcessor>> {
             } => {
                 let parent_lower_id = location.parent.clone();
                 let access_case = self_guard.with_lookup_state(parent_lower_id, location.name.as_str(), |state| {
-                    state.access(view.resource_user)
+                    state.access(resource_user)
                 });
 
                 let path = self_guard.directory_tree.get_path(location.parent.clone(), location.name.as_str());
                 println!("Path: {:?}", path);
 
-                self_guard.log_access(view, access_case, action, "LKP: ");
+                self_guard.log_access(&user, access_case, action, "LKP: ");
             }
             Action::Create { 
                 ref location,
@@ -296,17 +318,17 @@ impl ActionProcessor for Arc<Mutex<MyActionProcessor>> {
             } => {
                 let parent_lower_id = location.parent.clone();
                 let lookup_claim_case = self_guard.with_lookup_state(parent_lower_id, location.name.as_str(), |state| {
-                    state.claim(view.resource_user)
+                    state.claim(resource_user)
                 });
 
-                self_guard.log_claim(view, lookup_claim_case, action.clone(), "LKP: ");
+                self_guard.log_claim(&user, lookup_claim_case, action.clone(), "LKP: ");
 
                 let lower_id = file.clone();
                 let ino_claim_case = self_guard.with_ino_state(lower_id, |state| {
-                    state.claim(view.resource_user)
+                    state.claim(resource_user)
                 });
 
-                self_guard.log_claim(view, ino_claim_case, action, "INO: ");
+                self_guard.log_claim(&user, ino_claim_case, action, "INO: ");
             }
             Action::Unlink {
                 ref location,
@@ -314,10 +336,10 @@ impl ActionProcessor for Arc<Mutex<MyActionProcessor>> {
             } => {
                 let parent_lower_id = location.parent.clone();
                 let claim_result = self_guard.with_lookup_state(parent_lower_id, location.name.as_str(), |state| {
-                    state.claim(view.resource_user)
+                    state.claim(resource_user)
                 });
 
-                self_guard.log_claim(view, claim_result, action, "LKP: ");
+                self_guard.log_claim(&user, claim_result, action, "LKP: ");
             }
             _ => {
                 return;
