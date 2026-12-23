@@ -1,8 +1,7 @@
 
 use std::collections::HashMap;
 use std::sync::Mutex;
-use crate::Path;
-
+use crate::basic_types::Path;
 
 pub enum FileRef {
     FileID {

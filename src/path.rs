@@ -1,26 +1,8 @@
-use std::fmt::Debug;
 use std::sync::Mutex;
 use std::collections::HashMap;
 
-use crate::basic_types::Location;
+use crate::basic_types::{Location, Path};
 use crate::fs::LowerInodeId;
-
-#[derive(Eq, Hash, PartialEq, Clone)]
-pub struct Path {
-    parts: Vec<String>
-}
-
-impl std::fmt::Display for Path {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "@/{}", self.parts.join("/"))
-    }
-}
-
-impl Debug for Path {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "@/{}", self.parts.join("/"))
-    }
-}
 
 enum DirLocation {
     Location(Location<LowerInodeId>),

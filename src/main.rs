@@ -16,7 +16,7 @@ use fuser::MountOption;
 use nix::fcntl::OFlag;
 use nix::sys::stat::Mode;
 
-use crate::path::{DirectoryTree, Path};
+use crate::path::DirectoryTree;
 use crate::file_id::{FileRef, FileIDGenerator};
 use crate::common::args::CommonArgs;
 
