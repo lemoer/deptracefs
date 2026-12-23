@@ -23,11 +23,11 @@ use crate::open_files::OpenFiles;
 use crate::resource_tracker::{ResourceUserAllocater, ResourceUserRef};
 use crate::inode_mapping::{PassthroughMapping, InodeMapping};
 use crate::fs::{LowerInodeId, HelloFS};
-use crate::action_processor::MyActionProcessor;
+use crate::analysis::action_processor::MyActionProcessor;
 use crate::file_types::static_dir::{StaticDir,DirEntry};
 use crate::file_types::passthrough_file::PassthroughFile;
 
-
+mod analysis;
 mod basic_types;
 mod resource_tracker;
 mod helper;
@@ -36,10 +36,7 @@ mod fs;
 mod open_files;
 mod action;
 mod file_handler;
-mod action_processor;
 mod file_types;
-mod file_id;
-mod directory_tree;
 
 #[derive(Parser)]
 #[command(version, author = "Christopher Berner")]

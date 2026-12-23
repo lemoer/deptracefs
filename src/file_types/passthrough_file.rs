@@ -40,7 +40,7 @@ use crate::inode_mapping::PassthroughMapping;
 use crate::fs::LowerInodeId;
 use crate::action::{Action, LookupOkResult};
 use crate::file_handler::FileHandler;
-use crate::action_processor::MyActionProcessor;
+use crate::analysis::action_processor::MyActionProcessor;
 use crate::file_types::static_dir::GetAttr;
 
 use fuser::{Request, ReplyEntry};

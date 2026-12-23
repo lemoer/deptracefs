@@ -1,7 +1,7 @@
 
 use std::collections::HashMap;
-use crate::file_id::FileIDGenerator;
-use crate::file_id::FileRef;
+use crate::analysis::file_id::FileIDGenerator;
+use crate::analysis::file_id::FileRef;
 use std::sync::Arc;
 use std::sync::Mutex;
 
@@ -11,7 +11,7 @@ use crate::View;
 use crate::action::Action;
 use crate::action::LookupOkResult;
 use crate::basic_types::Location;
-use crate::directory_tree::DirectoryTree;
+use crate::analysis::directory_tree::DirectoryTree;
 use crate::file_types::passthrough_file::ActionProcessor;
 use crate::fs::LowerInodeId;
 use crate::resource_tracker::AccessCase;
