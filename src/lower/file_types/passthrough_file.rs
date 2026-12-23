@@ -68,7 +68,7 @@ pub struct PassthroughFile {
     ino: INodeNo,
     file: Arc<FileData>,
     view: Arc<View>,
-    global_ctx: Arc<LowerContext>,
+    lower_ctx: Arc<LowerContext>,
     action_processor: Arc<Mutex<MyActionProcessor>>,
     inode_mapping: Arc<ViewMapper>,
     open_files: Arc<Mutex<OpenFiles>>
@@ -79,7 +79,7 @@ impl PassthroughFile {
         ino: INodeNo,
         file: Arc<FileData>,
         view: Arc<View>,
-        global_ctx: Arc<LowerContext>,
+        lower_ctx: Arc<LowerContext>,
         action_processor: Arc<Mutex<MyActionProcessor>>,
         inode_mapping: Arc<ViewMapper>,
         open_files: Arc<Mutex<OpenFiles>>
@@ -88,7 +88,7 @@ impl PassthroughFile {
             file: file,
             ino: ino,
             view: view,
-            global_ctx: global_ctx,
+            lower_ctx: lower_ctx,
             action_processor: action_processor,
             inode_mapping: inode_mapping,
             open_files: open_files,
@@ -100,7 +100,7 @@ impl PassthroughFile {
             file: file,
             ino: self.inode_mapping.new_ino(),
             view: self.view.clone(),
-            global_ctx: self.global_ctx.clone(),
+            lower_ctx: self.lower_ctx.clone(),
             action_processor: self.action_processor.clone(),
             inode_mapping: self.inode_mapping.clone(),
             open_files: self.open_files.clone(),
@@ -121,7 +121,7 @@ impl PassthroughFile {
             return child.ino;
         }
 
-        let file = self.global_ctx.get_file_data(
+        let file = self.lower_ctx.get_file_data(
             lower_id.clone(),
             path_fd
         );

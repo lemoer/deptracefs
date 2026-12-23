@@ -20,6 +20,7 @@ use crate::common::args::CommonArgs;
 
 use crate::analysis::action_processor::MyActionProcessor;
 use crate::basic_types::LowerInodeId;
+use crate::lower::context::LowerContext;
 use crate::lower::file_handler::FileHandler;
 use crate::lower::open_files::OpenFiles;
 use crate::lower::inode_mapping::{PassthroughMapping, InodeMapping};
@@ -79,48 +80,9 @@ struct View {
     access_handles: Mutex<HashMap<LowerInodeId, Arc<PassthroughFile>>>
 }
 
-
 struct FileData {
     lower_id: LowerInodeId,
     fd: Arc<Mutex<OwnedFd>>,
-}
-
-struct LowerContext {
-    // For now, we keep all FD open, so the LowerFileID is a good indicator of the file.
-    // If we close the FDs, we would need a more sophisticated way to track the files,
-    // since the lower file ino might be reused for different files over time, depending
-    // on the lower file system.
-    file_data: Mutex<HashMap<LowerInodeId, Arc<FileData>>>,
-    root_file: Arc<FileData>,
-}
-
-impl LowerContext {
-    fn new(root: LowerInodeId, root_fd: OwnedFd) -> Self {
-        let root_file = Arc::new(FileData {
-            lower_id: root.clone(),
-            fd: Arc::new(Mutex::new(root_fd)),
-        });
-
-        Self {
-            file_data: Mutex::new(HashMap::new()),
-            root_file,
-        }
-    }
-
-    fn get_file_data(
-        &self,
-        lower_id: LowerInodeId,
-        path_fd: OwnedFd
-    ) -> Arc<FileData> {
-        let mut file_data_lock = self.file_data.lock().unwrap();
-
-        file_data_lock.entry(lower_id.clone()).or_insert_with(|| {
-            Arc::new(FileData {
-                lower_id: lower_id.clone(),
-                fd: Arc::new(Mutex::new(path_fd)),
-            })
-        }).clone()
-    }
 }
 
 fn init_fs(
@@ -145,15 +107,14 @@ fn init_fs(
         .expect(&format!("Could not stat lower path {}", path));
     let lower_id = LowerInodeId::from_stat_result(&stat);
 
-    let global_ctx
+    let action_processor
+        = MyActionProcessor::new(lower_id.clone());
+
+    let lower_ctx
         = Arc::new(
             LowerContext::new(lower_id.clone(), lower_fd));
-    let action_processor
-        = MyActionProcessor::new(
-            global_ctx.root_file.lower_id.clone()
-        );
 
-    let root_file = global_ctx.root_file.clone();
+    let root_file = lower_ctx.get_root();
 
     let am_action_processor
         = Arc::new(Mutex::new(action_processor));
@@ -180,7 +141,7 @@ fn init_fs(
             main_ino,
             root_file.clone(),
             test_view.clone(),
-            global_ctx.clone(),
+            lower_ctx.clone(),
             am_action_processor.clone(),
             am_mapping.clone(),
             open_files.clone(),
