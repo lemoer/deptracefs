@@ -21,7 +21,7 @@ use crate::common::args::CommonArgs;
 use crate::file_handler::FileHandler;
 use crate::open_files::OpenFiles;
 use crate::inode_mapping::{PassthroughMapping, InodeMapping};
-use crate::fs::{LowerInodeId, HelloFS};
+use crate::fs::{LowerInodeId, DepTraceFS};
 use crate::analysis::action_processor::MyActionProcessor;
 use crate::file_types::static_dir::{StaticDir,DirEntry};
 use crate::file_types::passthrough_file::PassthroughFile;
@@ -132,7 +132,7 @@ fn main() {
 
     let mut cfg = args.common_args.config();
     cfg.mount_options
-        .extend([MountOption::RW, MountOption::FSName("hello".to_string())]);
+        .extend([MountOption::RW, MountOption::FSName("deptracefs".to_string())]);
 
     cfg.acl = fuser::SessionACL::All;
 
@@ -203,7 +203,7 @@ fn main() {
         Box::new(HELLO_DIR_ATTR),
     ), INodeNo::ROOT);
 
-    let fs = HelloFS::new(
+    let fs = DepTraceFS::new(
         args.common_args.n_threads,
         am_mapping,
         args.common_args.allow_foreign_access,

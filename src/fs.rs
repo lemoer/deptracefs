@@ -135,7 +135,7 @@ pub trait FileHandlerResolver {
     fn get_file_handler(&self, inode: &INodeNo) -> Option<Self::DerefHandler>;
 }
 
-pub struct HelloFS<T>
+pub struct DepTraceFS<T>
 where
     T: Deref + Send + Sync + 'static,
     <T as Deref>::Target: FileHandlerResolver,
@@ -152,13 +152,13 @@ where
     fuse_gid: nix::unistd::Gid,
 }
 
-impl<T> HelloFS<T>
+impl<T> DepTraceFS<T>
 where
     T: Deref + Send + Sync + 'static,
     <T as Deref>::Target: FileHandlerResolver,
 {
     pub fn new(n_threads: usize, inode_mapping: T, allow_foreign_access: bool, open_files: Arc<Mutex<OpenFiles>>) -> Self {
-        HelloFS {
+        DepTraceFS {
             reads_per_thread: (0..n_threads)
                 .map(|_| AtomicU64::new(0))
                 .collect(),
@@ -214,7 +214,7 @@ where
     }
 }
 
-impl<T> Filesystem for HelloFS<T>
+impl<T> Filesystem for DepTraceFS<T>
 where
     T: Deref + Send + Sync + 'static,
     <T as Deref>::Target: FileHandlerResolver,
