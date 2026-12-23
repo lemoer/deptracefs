@@ -40,7 +40,7 @@ use crate::inode_mapping::PassthroughMapping;
 use crate::fs::LowerInodeId;
 use crate::action::{Action, LookupOkResult};
 use crate::file_handler::FileHandler;
-use crate::logger::MyLogger;
+use crate::action_processor::MyActionProcessor;
 use crate::file_types::static_dir::GetAttr;
 
 use fuser::{Request, ReplyEntry};
@@ -48,8 +48,8 @@ use std::ffi::OsStr;
 use fuser::Errno;
 use nix::errno::Errno as NixErrno;
 
-pub trait Logger {
-    fn log_action(&self, view: &View, action: Action);
+pub trait ActionProcessor {
+    fn process(&self, view: &View, action: Action);
 }
 
 fn name_to_string(name: &OsStr) -> String {
@@ -71,7 +71,7 @@ pub struct PassthroughFile {
     file: Arc<FileData>,
     view: Arc<View>,
     global_ctx: Arc<GlobalContext>,
-    logger: Arc<Mutex<MyLogger>>,
+    action_processor: Arc<Mutex<MyActionProcessor>>,
     inode_mapping: Arc<ViewMapper>,
     open_files: Arc<Mutex<OpenFiles>>
 }
@@ -82,7 +82,7 @@ impl PassthroughFile {
         file: Arc<FileData>,
         view: Arc<View>,
         global_ctx: Arc<GlobalContext>,
-        logger: Arc<Mutex<MyLogger>>,
+        action_processor: Arc<Mutex<MyActionProcessor>>,
         inode_mapping: Arc<ViewMapper>,
         open_files: Arc<Mutex<OpenFiles>>
     ) -> Self {
@@ -91,7 +91,7 @@ impl PassthroughFile {
             ino: ino,
             view: view,
             global_ctx: global_ctx,
-            logger: logger,
+            action_processor: action_processor,
             inode_mapping: inode_mapping,
             open_files: open_files,
         }
@@ -103,7 +103,7 @@ impl PassthroughFile {
             ino: self.inode_mapping.new_ino(),
             view: self.view.clone(),
             global_ctx: self.global_ctx.clone(),
-            logger: self.logger.clone(),
+            action_processor: self.action_processor.clone(),
             inode_mapping: self.inode_mapping.clone(),
             open_files: self.open_files.clone(),
         })
@@ -192,7 +192,7 @@ impl PassthroughFile {
         });
 
         let Ok((path_fd, stat)) = res else {
-            self.logger.log_action(
+            self.action_processor.process(
                 &self.view,
                 Action::Lookup {
                     location: Location { parent: self.file.lower_id.clone(), name: filename.to_string() },
@@ -212,7 +212,7 @@ impl PassthroughFile {
 
         let file_type = stat_to_fuser_kind(&stat);
 
-        self.logger.log_action(
+        self.action_processor.process(
             &self.view,
             Action::Lookup {
                 location: Location { parent: self.file.lower_id.clone(), name: filename.to_string() },
@@ -318,7 +318,7 @@ impl FileHandler for PassthroughFile {
             offset_of_next_entry += 1;
         }
 
-        self.logger.log_action(&self.view, Action::DirListing { dir: self.file.lower_id.clone() });
+        self.action_processor.process(&self.view, Action::DirListing { dir: self.file.lower_id.clone() });
 
         reply.ok();
     }
@@ -350,7 +350,7 @@ impl FileHandler for PassthroughFile {
         let fd = match openat_result {
             Ok(fd) => fd,
             Err(e) => {
-                self.logger.log_action(
+                self.action_processor.process(
                     &self.view,
                     Action::Create {
                         location: Location {
@@ -396,7 +396,7 @@ impl FileHandler for PassthroughFile {
         let open_files = self.open_files.clone();
         let fh = open_files.lock().unwrap().insert(fd);
 
-        self.logger.log_action(
+        self.action_processor.process(
             &self.view,
             Action::Create {
                 location: Location {
@@ -438,7 +438,7 @@ impl FileHandler for PassthroughFile {
 
         match result {
             Ok(()) => {
-                self.logger.log_action(
+                self.action_processor.process(
                     &self.view,
                     Action::Unlink {
                         location: location_access_handle,
@@ -448,7 +448,7 @@ impl FileHandler for PassthroughFile {
                 reply.ok();
             },
             Err(errno) => {
-                self.logger.log_action(
+                self.action_processor.process(
                     &self.view,
                     Action::Unlink {
                         location: location_access_handle,
@@ -508,7 +508,7 @@ impl FileHandler for PassthroughFile {
         let res = nix::sys::uio::pread(
             fd.as_fd(), &mut buf, offset as i64);
 
-        self.logger.log_action(&self.view, Action::Read { file: self.file.lower_id.clone() });
+        self.action_processor.process(&self.view, Action::Read { file: self.file.lower_id.clone() });
 
         match res {
             Ok(n) => {
@@ -549,7 +549,7 @@ impl FileHandler for PassthroughFile {
             Ok(n) => {
                 reply.written(n as u32);
 
-                self.logger.log_action(&self.view, Action::Write { file: self.file.lower_id.clone() });
+                self.action_processor.process(&self.view, Action::Write { file: self.file.lower_id.clone() });
             }
             Err(e) => {
                 println!("write: Failed to pwrite: {}", e);
@@ -711,7 +711,7 @@ impl FileHandler for PassthroughFile {
             }
         };
 
-        self.logger.log_action(
+        self.action_processor.process(
             &self.view,
             Action::SetAttributes { file: self.file.lower_id.clone() }
         );
@@ -751,7 +751,7 @@ impl FileHandler for PassthroughFile {
         let (path_fd, stat) = match res {
             Ok((path_fd, stat)) => (path_fd, stat),
             Err(e) => {
-                self.logger.log_action(
+                self.action_processor.process(
                     &self.view,
                     Action::MakeDirectory { 
                         location: Location {
@@ -775,7 +775,7 @@ impl FileHandler for PassthroughFile {
             &lower_id
         );
 
-        self.logger.log_action(
+        self.action_processor.process(
             &self.view,
             Action::MakeDirectory { 
                 location: Location {

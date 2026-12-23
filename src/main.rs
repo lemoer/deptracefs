@@ -26,7 +26,7 @@ use crate::resource_tracker::{ResourceUserAllocater, ResourceUserRef};
 use crate::inode_mapping::{PassthroughMapping, InodeMapping};
 use crate::fs::{LowerInodeId, HelloFS};
 use crate::action::Action;
-use crate::logger::MyLogger;
+use crate::action_processor::MyActionProcessor;
 use crate::file_types::static_dir::{StaticDir,DirEntry};
 use crate::file_types::passthrough_file::PassthroughFile;
 
@@ -39,7 +39,7 @@ mod fs;
 mod open_files;
 mod action;
 mod file_handler;
-mod logger;
+mod action_processor;
 mod file_types;
 mod file_id;
 mod path;
@@ -197,11 +197,11 @@ fn main() {
     let lower_id = LowerInodeId::from_stat_result(&stat);
 
     let global_ctx = Arc::new(GlobalContext::new(lower_id.clone(), lower_fd));
-    let logger = MyLogger::new(global_ctx.clone());
+    let action_processor = MyActionProcessor::new(global_ctx.clone());
 
     let root_file = global_ctx.root_file.clone();
 
-    let am_logger = Arc::new(Mutex::new(logger));
+    let am_action_processor = Arc::new(Mutex::new(action_processor));
 
     let open_files = Arc::new(Mutex::new(OpenFiles::new()));
 
@@ -228,7 +228,7 @@ fn main() {
             root_file.clone(),
             test_view.clone(),
             global_ctx.clone(),
-            am_logger.clone(),
+            am_action_processor.clone(),
             am_mapping.clone(),
             open_files.clone(),
         );

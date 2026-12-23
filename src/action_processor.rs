@@ -8,7 +8,7 @@ use crate::LowerLookup;
 use crate::View;
 use crate::action::Action;
 use crate::action::LookupOkResult;
-use crate::file_types::passthrough_file::Logger;
+use crate::file_types::passthrough_file::ActionProcessor;
 use crate::fs::LowerInodeId;
 use crate::resource_tracker::AccessCase;
 use crate::resource_tracker::AccessSource;
@@ -17,14 +17,14 @@ use crate::resource_tracker::JustClaimedReason;
 use crate::resource_tracker::LastUse;
 use crate::resource_tracker::ResourceState;
 
-pub struct MyLogger {
+pub struct MyActionProcessor {
     ino_tracker: HashMap<LowerInodeId, ResourceState>,
     lookup_tracker: HashMap<LowerLookup, ResourceState>,
 
     global_ctx: Arc<GlobalContext>,
 }
 
-impl MyLogger {
+impl MyActionProcessor {
     pub fn new(global_context: Arc<GlobalContext>) -> Self {
         Self {
             ino_tracker: HashMap::new(),
@@ -110,8 +110,8 @@ impl MyLogger {
 }
 
 
-impl Logger for Arc<Mutex<MyLogger>> {
-    fn log_action(&self, view: &View, action: Action) {
+impl ActionProcessor for Arc<Mutex<MyActionProcessor>> {
+    fn process(&self, view: &View, action: Action) {
         let mut self_guard = self.lock().unwrap();
 
         // Handle directory tree changes
