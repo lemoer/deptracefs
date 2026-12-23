@@ -16,7 +16,7 @@ use fuser::MountOption;
 use nix::fcntl::OFlag;
 use nix::sys::stat::Mode;
 
-use crate::path::DirectoryTree;
+use crate::directory_tree::DirectoryTree;
 use crate::file_id::{FileRef, FileIDGenerator};
 use crate::common::args::CommonArgs;
 
@@ -42,7 +42,7 @@ mod file_handler;
 mod action_processor;
 mod file_types;
 mod file_id;
-mod path;
+mod directory_tree;
 
 #[derive(Parser)]
 #[command(version, author = "Christopher Berner")]
