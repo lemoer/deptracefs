@@ -111,7 +111,6 @@ impl PassthroughFile {
 
     fn ensure_child_is_registered(
         &self,
-        name_as_string: String,
         path_fd: OwnedFd,
         lower_id: &LowerInodeId
     ) -> INodeNo {
@@ -125,8 +124,6 @@ impl PassthroughFile {
         }
 
         let file = self.global_ctx.get_file_data(
-            self.file.lower_id.clone(),
-            &name_as_string,
             lower_id.clone(),
             path_fd
         );
@@ -205,7 +202,6 @@ impl PassthroughFile {
         let lower_id = LowerInodeId::from_stat_result(&stat);
 
         let ino = self.ensure_child_is_registered(
-            filename.to_string(),
             path_fd,
             &lower_id
         );
@@ -388,7 +384,6 @@ impl FileHandler for PassthroughFile {
         };
 
         let ino = self.ensure_child_is_registered(
-            name_as_string.clone(),
             path_fd,
             &lower_id
         );
@@ -770,7 +765,6 @@ impl FileHandler for PassthroughFile {
         let lower_id = LowerInodeId::from_stat_result(&stat);
 
         let ino = self.ensure_child_is_registered(
-            name_as_string,
             path_fd,
             &lower_id
         );

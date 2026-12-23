@@ -1,5 +1,7 @@
 
 use std::collections::HashMap;
+use crate::file_id::FileIDGenerator;
+use crate::file_id::FileRef;
 use std::sync::Arc;
 use std::sync::Mutex;
 
@@ -9,6 +11,7 @@ use crate::View;
 use crate::action::Action;
 use crate::action::LookupOkResult;
 use crate::basic_types::Location;
+use crate::directory_tree::DirectoryTree;
 use crate::file_types::passthrough_file::ActionProcessor;
 use crate::fs::LowerInodeId;
 use crate::resource_tracker::AccessCase;
@@ -22,11 +25,18 @@ fn consume_action(view: &View, action: Action) {
     println!("View {} -> Action: {}", view.id, action);
 }
 
+struct FileAnalysisState {
+    // A file can be in mutliple locations due to hardlinks
+    file_ref: FileRef,
+}
+
 pub struct MyActionProcessor {
     ino_tracker: HashMap<LowerInodeId, ResourceState>,
     lookup_tracker: HashMap<LowerLookup, ResourceState>,
 
-    global_ctx: Arc<GlobalContext>,
+    directory_tree: DirectoryTree,
+    file_id_generator: FileIDGenerator,
+    file_analysis_states: HashMap<LowerInodeId, FileAnalysisState>,
 }
 
 impl MyActionProcessor {
@@ -34,7 +44,11 @@ impl MyActionProcessor {
         Self {
             ino_tracker: HashMap::new(),
             lookup_tracker: HashMap::new(),
-            global_ctx: global_context,
+
+            directory_tree: DirectoryTree::new(
+                global_context.root_file.lower_id.clone()),
+            file_id_generator: FileIDGenerator::new(),
+            file_analysis_states: HashMap::new(),
         }
     }
 
@@ -156,15 +170,87 @@ fn dir_tree_change(action: &Action) -> Option<DirectoryTreeChange> {
     }
 }
 
+struct FileLocationInfo {
+    location: Location<LowerInodeId>,
+    file_lower_id: LowerInodeId,
+}
+
+// "file" means directories and regular files here
+fn file_location_info(action: &Action) -> Option<FileLocationInfo> {
+    match action {
+        Action::Create {
+            location,
+            result: Ok(file_lower_id)
+        } | Action::Lookup {
+            location,
+            result: Ok(LookupOkResult { lower_id: file_lower_id, .. })
+        } | Action::MakeDirectory {
+            location,
+            result: Ok(file_lower_id)
+        } => {
+            Some(FileLocationInfo {
+                location: location.clone(),
+                file_lower_id: file_lower_id.clone(),
+            })
+        },
+        Action::Lookup { .. } => None, // Fall through for failed lookups
+        Action::Create { .. } => None, // Fall through for failed creates
+        Action::MakeDirectory { .. } => None, // Fall through for failed dir cr.
+        Action::Move { .. } => None,
+        Action::Rename { .. } => None,
+        Action::SetAttributes { .. } => None,
+        Action::Unlink { .. } => None,
+        Action::Read { .. } => None,
+        Action::DirListing { .. } => None,
+        Action::Write { .. } => None,
+    }
+}
+
 impl ActionProcessor for Arc<Mutex<MyActionProcessor>> {
     fn process(&self, view: &View, action: Action) {
         let mut self_guard = self.lock().unwrap();
 
         if let Some(change) = dir_tree_change(&action) {
-            self_guard.global_ctx.directory_tree.learn_directory(
+            self_guard.directory_tree.learn_directory(
                 change.lower_id,
                 change.location,
             );
+        }
+
+        if let Some(loc_info) = file_location_info(&action) {
+            let file_lower_id = loc_info.file_lower_id;
+
+            // Reborrow independently, so the compiler can prove valid use
+            // of the code below.
+            let self_mut = &mut *self_guard;
+            let (
+                directory_tree,
+                file_id_generator,
+                file_analysis_states,
+            ) = (
+                &self_mut.directory_tree,
+                &mut self_mut.file_id_generator,
+                &mut self_mut.file_analysis_states,
+            );
+
+            file_analysis_states
+                .entry(file_lower_id)
+                .or_insert_with(|| {
+                    let maybe_first_known_path
+                        = directory_tree.get_path(
+                            loc_info.location.parent,
+                            loc_info.location.name
+                        );
+
+                    let first_known_path =
+                        maybe_first_known_path
+                            .expect("Parent unlinked before file id could be generated.");
+
+                    let file_ref
+                        = file_id_generator.generate_file_id(first_known_path);
+
+                    FileAnalysisState { file_ref }
+                });
         }
 
         // Handle access and claim tracking
@@ -199,7 +285,7 @@ impl ActionProcessor for Arc<Mutex<MyActionProcessor>> {
                     state.access(view.resource_user)
                 });
 
-                let path = self_guard.global_ctx.directory_tree.get_path(location.parent.clone(), location.name.as_str());
+                let path = self_guard.directory_tree.get_path(location.parent.clone(), location.name.as_str());
                 println!("Path: {:?}", path);
 
                 self_guard.log_access(view, access_case, action, "LKP: ");

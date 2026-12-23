@@ -16,8 +16,6 @@ use fuser::MountOption;
 use nix::fcntl::OFlag;
 use nix::sys::stat::Mode;
 
-use crate::directory_tree::DirectoryTree;
-use crate::file_id::{FileRef, FileIDGenerator};
 use crate::common::args::CommonArgs;
 
 use crate::file_handler::FileHandler;
@@ -93,9 +91,6 @@ struct View {
 
 
 struct FileData {
-    // A file can be currently in mutliple locations due to hardlinks
-    file_ref: FileRef,
-
     lower_id: LowerInodeId,
     fd: Arc<Mutex<OwnedFd>>,
 }
@@ -107,15 +102,11 @@ struct GlobalContext {
     // on the lower file system.
     file_data: Mutex<HashMap<LowerInodeId, Arc<FileData>>>,
     root_file: Arc<FileData>,
-
-    directory_tree: DirectoryTree,
-    file_id_generator: FileIDGenerator,
 }
 
 impl GlobalContext {
     fn new(root: LowerInodeId, root_fd: OwnedFd) -> Self {
         let root_file = Arc::new(FileData {
-            file_ref: FileRef::Root,
             lower_id: root.clone(),
             fd: Arc::new(Mutex::new(root_fd)),
         });
@@ -123,35 +114,18 @@ impl GlobalContext {
         Self {
             file_data: Mutex::new(HashMap::new()),
             root_file,
-            directory_tree: DirectoryTree::new(root),
-            file_id_generator: FileIDGenerator::new(),
         }
     }
 
     fn get_file_data(
         &self,
-        parent_lower_id: LowerInodeId,
-        name: &str,
         lower_id: LowerInodeId,
         path_fd: OwnedFd
     ) -> Arc<FileData> {
         let mut file_data_lock = self.file_data.lock().unwrap();
 
         file_data_lock.entry(lower_id.clone()).or_insert_with(|| {
-            let maybe_first_known_path = self.directory_tree.get_path(
-                parent_lower_id.clone(),
-                name
-            );
-
-            let first_known_path = maybe_first_known_path
-                .expect("Parent unlinked before file id could be generated.");
-
-            let file_ref = self.file_id_generator.generate_file_id(first_known_path);
-
-            println!("Generated file_ref: {}", file_ref);
-
             Arc::new(FileData {
-                file_ref: file_ref,
                 lower_id: lower_id.clone(),
                 fd: Arc::new(Mutex::new(path_fd)),
             })
