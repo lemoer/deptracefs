@@ -46,6 +46,7 @@ use crate::file_types::static_dir::GetAttr;
 use fuser::{Request, ReplyEntry};
 use std::ffi::OsStr;
 use fuser::Errno;
+use nix::errno::Errno as NixErrno;
 
 pub trait Logger {
     fn log_action(&self, view: &View, action: Action<LowerInodeId>);
@@ -126,8 +127,8 @@ impl PassthroughFile {
         f(&fd)
     }
 
-    fn open_child_access_handle(&self, file: Arc<FileData>, filename: &str) -> Result<Arc<Self>, i32> {
-        let child_access_handle = Arc::new(Self {
+    fn new_child_access_handle(&self, file: Arc<FileData>) -> Arc<Self> {
+        Arc::new(Self {
             file: file,
             ino: self.inode_mapping.new_ino(),
             view: self.view.clone(),
@@ -135,40 +136,44 @@ impl PassthroughFile {
             logger: self.logger.clone(),
             inode_mapping: self.inode_mapping.clone(),
             open_files: self.open_files.clone(),
-        });
-
-        Ok(child_access_handle)
+        })
     }
 
     fn resolve_child_inode(
         &self,
         filename: &str
     ) -> Result<(INodeNo, stat::FileStat), String> {
-        let maybe_path_fd = self.with_path_fd(|parent_fd| {
-            nix::fcntl::openat(
+        let res: Result<_, NixErrno> = self.with_path_fd(|parent_fd| {
+            let path_fd = nix::fcntl::openat(
                 parent_fd.as_fd(),
                 filename,
                 OFlag::O_PATH | OFlag::O_CLOEXEC,
                 Mode::empty()
-            )
+            )?;
+
+            let stat = nix::sys::stat::fstat(&path_fd)?;
+
+            Ok((path_fd, stat))
         });
 
-        let Ok(path_fd) = maybe_path_fd else {
+        let Ok((path_fd, stat)) = res else {
+            self.logger.log_action(
+                &self.view,
+                Action::Lookup {
+                    location: Location { parent: self.file.lower_id.clone(), name: filename.to_string() },
+                    result: Err(())
+                }
+            );
             return Err("Failed to open child path fd".to_string());
         };
 
-        let stat_result = match nix::sys::stat::fstat(&path_fd) {
-            Ok(stat) => stat,
-            Err(_) => return Err("Lower inode stat failed".to_string()),
-        };
+        let lower_id = LowerInodeId::from_stat_result(&stat);
 
-        let lower_id = LowerInodeId::from_stat_result(&stat_result);
-
-        let mut access_handles_lock
+        let mut view_access_handles_lock
              = self.view.access_handles.lock().unwrap();
 
-        if let Some(child) = access_handles_lock.get(&lower_id) {
-            return Ok((child.ino, stat_result));
+        if let Some(child) = view_access_handles_lock.get(&lower_id) {
+            return Ok((child.ino, stat));
         }
 
         let file = self.global_ctx.get_file_data(
@@ -178,26 +183,14 @@ impl PassthroughFile {
             path_fd
         );
 
-        let child_access_handle = match self.open_child_access_handle(file, filename) {
-            Ok(child_access_handle) => child_access_handle,
-            Err(e) => {
-                self.logger.log_action(
-                    &self.view,
-                    Action::Lookup {
-                        location: Location { parent: self.file.lower_id.clone(), name: filename.to_string() },
-                        result: Err(())
-                    }
-                );
-                return Err(format!("Failed to open child access handle: {}", e));
-            }
-        };
+        let child_access_handle = self.new_child_access_handle(file);
 
         let ino = child_access_handle.ino;
 
         self.inode_mapping.insert_access_handle(child_access_handle.clone(), ino);
-        access_handles_lock.insert(lower_id.clone(), child_access_handle);
+        view_access_handles_lock.insert(lower_id.clone(), child_access_handle);
 
-        let file_type = stat_to_fuser_kind(&stat_result);
+        let file_type = stat_to_fuser_kind(&stat);
 
         self.logger.log_action(
             &self.view,
@@ -207,7 +200,7 @@ impl PassthroughFile {
             }
         );
 
-        Ok((ino, stat_result))
+        Ok((ino, stat))
     }
 
     pub fn get_attr_handler(&self) -> SimpleInodeAccessHandleGetAttr {
@@ -381,16 +374,7 @@ impl FileHandler for PassthroughFile {
             path_fd
         );
 
-        let access_handle
-            = match self.open_child_access_handle(file, &name_as_string) {
-            Ok(res) => res,
-            Err(e) => {
-                println!("create: Failed to resolve just created child: {}", e);
-                reply.error(Errno::from_i32(e as i32));
-                return;
-            }
-        };
-
+        let access_handle = self.new_child_access_handle(file);
         let ino = access_handle.ino;
 
         self.inode_mapping.insert_access_handle(access_handle.clone(), ino);
