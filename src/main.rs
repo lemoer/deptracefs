@@ -123,43 +123,46 @@ impl GlobalContext {
     }
 }
 
-fn main() {
-    let args = Args::parse();
-    env_logger::init();
-
-    let mut cfg = args.common_args.config();
-    cfg.mount_options
-        .extend([MountOption::RW, MountOption::FSName("deptracefs".to_string())]);
-
-    cfg.acl = fuser::SessionACL::All;
-
+fn init_fs(
+    path: &str,
+    names: Vec<&str>,
+    n_threads: usize,
+    allow_foreign_access: bool
+) -> DepTraceFS<Arc<InodeMapping<Arc<dyn FileHandler + 'static>>>> {
     let inode_mapping: InodeMapping<Arc<dyn FileHandler>> = InodeMapping::new();
 
-    let am_mapping = Arc::new(inode_mapping);
+    let am_mapping
+        = Arc::new(inode_mapping);
 
     // Open dir fd
-    let lower_path = std::path::Path::new(LOWER_PATH);
+    let lower_path = std::path::Path::new(path);
     let lower_fd = nix::fcntl::open(
         lower_path,
         OFlag::O_PATH | OFlag::O_CLOEXEC,
         Mode::empty()
     ).unwrap();
     let stat = nix::sys::stat::fstat(&lower_fd)
-        .expect(&format!("Could not stat lower path {}", LOWER_PATH));
+        .expect(&format!("Could not stat lower path {}", path));
     let lower_id = LowerInodeId::from_stat_result(&stat);
 
-    let global_ctx = Arc::new(GlobalContext::new(lower_id.clone(), lower_fd));
-    let action_processor = MyActionProcessor::new(global_ctx.root_file.lower_id.clone());
+    let global_ctx
+        = Arc::new(
+            GlobalContext::new(lower_id.clone(), lower_fd));
+    let action_processor
+        = MyActionProcessor::new(
+            global_ctx.root_file.lower_id.clone()
+        );
 
     let root_file = global_ctx.root_file.clone();
 
-    let am_action_processor = Arc::new(Mutex::new(action_processor));
+    let am_action_processor
+        = Arc::new(Mutex::new(action_processor));
 
-    let open_files = Arc::new(Mutex::new(OpenFiles::new()));
+    let open_files
+        = Arc::new(Mutex::new(OpenFiles::new()));
 
-    let mut root_entries = HashMap::<String, DirEntry>::new();
-
-    let names = vec!["test", "test2"];
+    let mut root_entries
+        = HashMap::<String, DirEntry>::new();
 
     for id in names {
 
@@ -201,10 +204,29 @@ fn main() {
     ), INodeNo::ROOT);
 
     let fs = DepTraceFS::new(
-        args.common_args.n_threads,
+        n_threads,
         am_mapping,
-        args.common_args.allow_foreign_access,
+        allow_foreign_access,
         open_files,
+    );
+    fs
+}
+
+fn main() {
+    let args = Args::parse();
+    env_logger::init();
+
+    let mut cfg = args.common_args.config();
+    cfg.mount_options
+        .extend([MountOption::RW, MountOption::FSName("deptracefs".to_string())]);
+
+    //cfg.acl = fuser::SessionACL::All;
+
+    let fs = init_fs(
+        LOWER_PATH,
+        vec!["test", "test2"],
+        args.common_args.n_threads,
+        args.common_args.allow_foreign_access,
     );
 
     fuser::mount(fs, &args.common_args.mount_point, &cfg).unwrap();
