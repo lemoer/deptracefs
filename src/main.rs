@@ -12,7 +12,7 @@ mod lower;
 mod action;
 
 #[derive(Parser)]
-#[command(version, author = "Christopher Berner")]
+#[command(version, author = "Leonardo Mörlein")]
 struct Args {
     #[clap(flatten)]
     common_args: CommonArgs,
