@@ -90,6 +90,8 @@ pub fn init_fs(
             View {
                 id: id.to_string(),
                 access_handles: Mutex::new(HashMap::new()),
+                lower_ctx: lower_ctx.clone(),
+                inode_mapping: am_mapping.clone(),
             }
         );
 
@@ -97,9 +99,7 @@ pub fn init_fs(
             main_ino,
             root_file.clone(),
             test_view.clone(),
-            lower_ctx.clone(),
             am_action_processor.clone(),
-            am_mapping.clone(),
             open_files.clone(),
         );
 

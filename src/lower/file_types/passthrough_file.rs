@@ -26,9 +26,7 @@ use nix::unistd::fchownat;
 use nix::unistd::ftruncate;
 
 use crate::lower::context::FileData;
-use crate::lower::context::LowerContext;
 use crate::lower::view::View;
-use crate::lower::view::ViewMapper;
 use crate::basic_types::Location;
 
 use crate::action::Action;
@@ -41,7 +39,6 @@ use crate::lower::fs::stat_to_fuser_kind;
 use crate::lower::fs::stat_to_fuser_stat;
 use crate::lower::file_handler::FileHandler;
 use crate::lower::file_types::static_dir::GetAttr;
-use crate::lower::inode_mapping::PassthroughMapping;
 use crate::lower::open_files::OpenFiles;
 use crate::analysis::action_processor::MyActionProcessor;
 
@@ -68,9 +65,7 @@ pub struct PassthroughFile {
     ino: INodeNo,
     file: Arc<FileData>,
     view: Arc<View>,
-    lower_ctx: Arc<LowerContext>,
     action_processor: Arc<Mutex<MyActionProcessor>>,
-    inode_mapping: Arc<ViewMapper>,
     open_files: Arc<Mutex<OpenFiles>>
 }
 
@@ -79,62 +74,16 @@ impl PassthroughFile {
         ino: INodeNo,
         file: Arc<FileData>,
         view: Arc<View>,
-        lower_ctx: Arc<LowerContext>,
         action_processor: Arc<Mutex<MyActionProcessor>>,
-        inode_mapping: Arc<ViewMapper>,
         open_files: Arc<Mutex<OpenFiles>>
     ) -> Self {
         Self {
             file: file,
             ino: ino,
             view: view,
-            lower_ctx: lower_ctx,
             action_processor: action_processor,
-            inode_mapping: inode_mapping,
             open_files: open_files,
         }
-    }
-
-    fn new_child_passthrough_file(&self, file: Arc<FileData>) -> Arc<Self> {
-        Arc::new(Self {
-            file: file,
-            ino: self.inode_mapping.new_ino(),
-            view: self.view.clone(),
-            lower_ctx: self.lower_ctx.clone(),
-            action_processor: self.action_processor.clone(),
-            inode_mapping: self.inode_mapping.clone(),
-            open_files: self.open_files.clone(),
-        })
-    }
-
-    fn ensure_child_is_registered(
-        &self,
-        path_fd: OwnedFd,
-        lower_id: &LowerInodeId
-    ) -> INodeNo {
-
-        let mut view_access_handles_lock
-             = self.view.access_handles.lock().unwrap();
-
-        if let Some(child)
-            = view_access_handles_lock.get(&lower_id) {
-            return child.ino;
-        }
-
-        let file = self.lower_ctx.get_file_data(
-            lower_id.clone(),
-            path_fd
-        );
-
-        let access_handle
-            = self.new_child_passthrough_file(file);
-        let ino = access_handle.ino;
-
-        // two ways to access the access_handle, so we insert them into these hashmaps
-        self.inode_mapping.insert_access_handle(access_handle.clone(), ino);
-
-        view_access_handles_lock.insert(lower_id.clone(), access_handle);
-        ino
     }
 
     fn open_owned_fd(
@@ -199,10 +148,14 @@ impl PassthroughFile {
 
         let lower_id = LowerInodeId::from_stat_result(&stat);
 
-        let ino = self.ensure_child_is_registered(
-            path_fd,
-            &lower_id
-        );
+        let child_handler
+            = self.view.ensure_child_handler(
+                path_fd,
+                &lower_id,
+                self.action_processor.clone(),
+                self.open_files.clone()
+            );
+        let ino = child_handler.ino;
 
         let file_type = stat_to_fuser_kind(&stat);
 
@@ -381,10 +334,14 @@ impl FileHandler for PassthroughFile {
             }
         };
 
-        let ino = self.ensure_child_is_registered(
-            path_fd,
-            &lower_id
-        );
+        let child_handler: Arc<PassthroughFile>
+            = self.view.ensure_child_handler(
+                path_fd,
+                &lower_id,
+                self.action_processor.clone(),
+                self.open_files.clone()
+            );
+        let ino = child_handler.ino;
 
         let open_files = self.open_files.clone();
         let fh = open_files.lock().unwrap().insert(fd);
@@ -762,10 +719,14 @@ impl FileHandler for PassthroughFile {
 
         let lower_id = LowerInodeId::from_stat_result(&stat);
 
-        let ino = self.ensure_child_is_registered(
-            path_fd,
-            &lower_id
-        );
+        let child_handler
+            = self.view.ensure_child_handler(
+                path_fd,
+                &lower_id,
+                self.action_processor.clone(),
+                self.open_files.clone()
+            );
+        let ino = child_handler.ino;
 
         self.action_processor.process(
             self.view.id.clone(),

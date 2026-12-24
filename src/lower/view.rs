@@ -1,11 +1,16 @@
 use std::collections::HashMap;
+use std::os::fd::OwnedFd;
 use std::sync::Arc;
 use std::sync::Mutex;
 
+use crate::analysis::action_processor::MyActionProcessor;
+use crate::lower::context::LowerContext;
 use crate::lower::file_handler::FileHandler;
 use crate::lower::file_types::passthrough_file::PassthroughFile;
 use crate::lower::inode_mapping::InodeMapping;
 use crate::basic_types::LowerInodeId;
+use crate::lower::inode_mapping::PassthroughMapping;
+use crate::lower::open_files::OpenFiles;
 
 pub type ViewId = String;
 
@@ -17,5 +22,51 @@ pub struct View {
     // We keep track of the access handles for each lower inode ID,
     // since we only want to maintain one access handle per lower
     // inode ID.
-    pub access_handles: Mutex<HashMap<LowerInodeId, Arc<PassthroughFile>>>
+    pub access_handles: Mutex<HashMap<LowerInodeId, Arc<PassthroughFile>>>,
+
+    pub lower_ctx: Arc<LowerContext>,
+    pub inode_mapping: Arc<ViewMapper>,
+}
+
+impl View {
+    pub fn ensure_child_handler(
+        self: &Arc<Self>,
+        path_fd: OwnedFd,
+        lower_id: &LowerInodeId,
+        action_processor: Arc<Mutex<MyActionProcessor>>,
+        open_files: Arc<Mutex<OpenFiles>>
+    ) -> Arc<PassthroughFile> {
+
+        let mut view_access_handles_lock
+             = self.access_handles.lock().unwrap();
+
+        if let Some(child)
+            = view_access_handles_lock.get(&lower_id) {
+            return child.clone();
+        }
+
+        let file = self.lower_ctx.get_file_data(
+            lower_id.clone(),
+            path_fd
+        );
+
+        let ino = self.inode_mapping.new_ino();
+
+        let access_handle = Arc::new(
+            PassthroughFile::new(
+                ino,
+                file,
+                self.clone(),
+                action_processor,
+                open_files,
+            )
+        );
+
+        // two ways to access the access_handle, so we insert them into these hashmaps
+        self.inode_mapping.insert_access_handle(access_handle.clone(), ino);
+
+        view_access_handles_lock.insert(lower_id.clone(), access_handle.clone());
+        access_handle
+    }
+
 }
