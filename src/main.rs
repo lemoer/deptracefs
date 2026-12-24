@@ -11,6 +11,9 @@ mod helper;
 mod lower;
 mod action;
 
+#[cfg(test)]
+mod tests;
+
 #[derive(Parser)]
 #[command(version, author = "Leonardo Mörlein")]
 struct Args {
