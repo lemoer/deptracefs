@@ -92,6 +92,8 @@ pub fn init_fs(
                 access_handles: Mutex::new(HashMap::new()),
                 lower_ctx: lower_ctx.clone(),
                 inode_mapping: am_mapping.clone(),
+                action_processor: am_action_processor.clone(),
+                open_files: open_files.clone(),
             }
         );
 
@@ -99,8 +101,6 @@ pub fn init_fs(
             main_ino,
             root_file.clone(),
             test_view.clone(),
-            am_action_processor.clone(),
-            open_files.clone(),
         );
 
         root_entries.insert(id.to_string(), DirEntry {

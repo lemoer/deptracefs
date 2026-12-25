@@ -3,6 +3,8 @@ use std::os::fd::OwnedFd;
 use std::sync::Arc;
 use std::sync::Mutex;
 
+use crate::action::Action;
+use crate::action::ActionProcessor;
 use crate::analysis::action_processor::MyActionProcessor;
 use crate::lower::context::LowerContext;
 use crate::lower::file_handler::FileHandler;
@@ -26,15 +28,17 @@ pub struct View {
 
     pub lower_ctx: Arc<LowerContext>,
     pub inode_mapping: Arc<ViewMapper>,
+
+    // TODO: make this priv
+    pub action_processor: Arc<Mutex<MyActionProcessor>>,
+    pub open_files: Arc<Mutex<OpenFiles>>
 }
 
 impl View {
     pub fn ensure_child_handler(
         self: &Arc<Self>,
         path_fd: OwnedFd,
-        lower_id: &LowerInodeId,
-        action_processor: Arc<Mutex<MyActionProcessor>>,
-        open_files: Arc<Mutex<OpenFiles>>
+        lower_id: &LowerInodeId
     ) -> Arc<PassthroughFile> {
 
         let mut view_access_handles_lock
@@ -57,8 +61,6 @@ impl View {
                 ino,
                 file,
                 self.clone(),
-                action_processor,
-                open_files,
             )
         );
 
@@ -69,4 +71,10 @@ impl View {
         access_handle
     }
 
+    pub fn process_action(&self, action: Action) {
+        self.action_processor.process(
+            self.id.clone(),
+            action
+        );
+    }
 }

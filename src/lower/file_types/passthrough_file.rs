@@ -65,8 +65,6 @@ pub struct PassthroughFile {
     ino: INodeNo,
     file: Arc<FileData>,
     view: Arc<View>,
-    action_processor: Arc<Mutex<MyActionProcessor>>,
-    open_files: Arc<Mutex<OpenFiles>>
 }
 
 impl PassthroughFile {
@@ -74,15 +72,11 @@ impl PassthroughFile {
         ino: INodeNo,
         file: Arc<FileData>,
         view: Arc<View>,
-        action_processor: Arc<Mutex<MyActionProcessor>>,
-        open_files: Arc<Mutex<OpenFiles>>
     ) -> Self {
         Self {
             file: file,
             ino: ino,
             view: view,
-            action_processor: action_processor,
-            open_files: open_files,
         }
     }
 
@@ -136,8 +130,7 @@ impl PassthroughFile {
         });
 
         let Ok((path_fd, stat)) = res else {
-            self.action_processor.process(
-                self.view.id.clone(),
+            self.view.process_action(
                 Action::Lookup {
                     location: Location { parent: self.file.lower_id.clone(), name: filename.to_string() },
                     result: Err(())
@@ -151,16 +144,13 @@ impl PassthroughFile {
         let child_handler
             = self.view.ensure_child_handler(
                 path_fd,
-                &lower_id,
-                self.action_processor.clone(),
-                self.open_files.clone()
+                &lower_id
             );
         let ino = child_handler.ino;
 
         let file_type = stat_to_fuser_kind(&stat);
 
-        self.action_processor.process(
-            self.view.id.clone(),
+        self.view.process_action(
             Action::Lookup {
                 location: Location { parent: self.file.lower_id.clone(), name: filename.to_string() },
                 result: Ok(LookupOkResult { lower_id, file_type })
@@ -265,7 +255,7 @@ impl FileHandler for PassthroughFile {
             offset_of_next_entry += 1;
         }
 
-        self.action_processor.process(self.view.id.clone(), Action::DirListing { dir: self.file.lower_id.clone() });
+        self.view.process_action(Action::DirListing { dir: self.file.lower_id.clone() });
 
         reply.ok();
     }
@@ -297,8 +287,7 @@ impl FileHandler for PassthroughFile {
         let fd = match openat_result {
             Ok(fd) => fd,
             Err(e) => {
-                self.action_processor.process(
-                    self.view.id.clone(),
+                self.view.process_action(
                     Action::Create {
                         location: Location {
                             parent: self.file.lower_id.clone(),
@@ -337,17 +326,14 @@ impl FileHandler for PassthroughFile {
         let child_handler: Arc<PassthroughFile>
             = self.view.ensure_child_handler(
                 path_fd,
-                &lower_id,
-                self.action_processor.clone(),
-                self.open_files.clone()
+                &lower_id
             );
         let ino = child_handler.ino;
 
-        let open_files = self.open_files.clone();
+        let open_files = self.view.open_files.clone();
         let fh = open_files.lock().unwrap().insert(fd);
 
-        self.action_processor.process(
-            self.view.id.clone(),
+        self.view.process_action(
             Action::Create {
                 location: Location {
                     parent: self.file.lower_id.clone(),
@@ -388,8 +374,7 @@ impl FileHandler for PassthroughFile {
 
         match result {
             Ok(()) => {
-                self.action_processor.process(
-                    self.view.id.clone(),
+                self.view.process_action(
                     Action::Unlink {
                         location: location_access_handle,
                         result: Ok(())
@@ -398,8 +383,7 @@ impl FileHandler for PassthroughFile {
                 reply.ok();
             },
             Err(errno) => {
-                self.action_processor.process(
-                    self.view.id.clone(),
+                self.view.process_action(
                     Action::Unlink {
                         location: location_access_handle,
                         result: Err(errno as i32)
@@ -428,7 +412,7 @@ impl FileHandler for PassthroughFile {
             }
         };
 
-        let open_files = self.open_files.clone();
+        let open_files = self.view.open_files.clone();
         let file_handle = open_files.lock().unwrap().insert(owned_fd);
 
         reply.opened(file_handle, FopenFlags::FOPEN_DIRECT_IO);
@@ -444,7 +428,7 @@ impl FileHandler for PassthroughFile {
         _lock_owner: Option<fuser::LockOwner>,
         reply: fuser::ReplyData,
     ) {
-        let open_files = self.open_files.clone();
+        let open_files = self.view.open_files.clone();
         let maybe_fd = open_files.lock().unwrap().get(fh);
 
         let Some(fd) = maybe_fd else {
@@ -458,7 +442,7 @@ impl FileHandler for PassthroughFile {
         let res = nix::sys::uio::pread(
             fd.as_fd(), &mut buf, offset as i64);
 
-        self.action_processor.process(self.view.id.clone(), Action::Read { file: self.file.lower_id.clone() });
+        self.view.process_action(Action::Read { file: self.file.lower_id.clone() });
 
         match res {
             Ok(n) => {
@@ -482,7 +466,7 @@ impl FileHandler for PassthroughFile {
         _lock_owner: Option<fuser::LockOwner>,
         reply: fuser::ReplyWrite,
     ) {
-        let open_files = self.open_files.clone();
+        let open_files = self.view.open_files.clone();
         let maybe_fd = open_files.lock().unwrap().get(fh);
 
         let Some(fd) = maybe_fd else {
@@ -499,7 +483,7 @@ impl FileHandler for PassthroughFile {
             Ok(n) => {
                 reply.written(n as u32);
 
-                self.action_processor.process(self.view.id.clone(), Action::Write { file: self.file.lower_id.clone() });
+                self.view.process_action(Action::Write { file: self.file.lower_id.clone() });
             }
             Err(e) => {
                 println!("write: Failed to pwrite: {}", e);
@@ -661,8 +645,7 @@ impl FileHandler for PassthroughFile {
             }
         };
 
-        self.action_processor.process(
-            self.view.id.clone(),
+        self.view.process_action(
             Action::SetAttributes { file: self.file.lower_id.clone() }
         );
 
@@ -701,8 +684,7 @@ impl FileHandler for PassthroughFile {
         let (path_fd, stat) = match res {
             Ok((path_fd, stat)) => (path_fd, stat),
             Err(e) => {
-                self.action_processor.process(
-                    self.view.id.clone(),
+                self.view.process_action(
                     Action::MakeDirectory { 
                         location: Location {
                             parent: self.file.lower_id.clone(),
@@ -722,14 +704,11 @@ impl FileHandler for PassthroughFile {
         let child_handler
             = self.view.ensure_child_handler(
                 path_fd,
-                &lower_id,
-                self.action_processor.clone(),
-                self.open_files.clone()
+                &lower_id
             );
         let ino = child_handler.ino;
 
-        self.action_processor.process(
-            self.view.id.clone(),
+        self.view.process_action(
             Action::MakeDirectory { 
                 location: Location {
                     parent: self.file.lower_id.clone(),
