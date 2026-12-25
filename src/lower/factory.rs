@@ -87,14 +87,13 @@ pub fn init_fs(
         let main_ino = am_mapping.new_ino();
 
         let test_view = Arc::new(
-            View {
-                id: id.to_string(),
-                access_handles: Mutex::new(HashMap::new()),
-                lower_ctx: lower_ctx.clone(),
-                inode_mapping: am_mapping.clone(),
-                action_processor: am_action_processor.clone(),
-                open_files: open_files.clone(),
-            }
+            View::new(
+                id.to_string(),
+                lower_ctx.clone(),
+                am_mapping.clone(),
+                am_action_processor.clone(),
+                open_files.clone(),
+            )
         );
 
         let access_handle = PassthroughFile::new(

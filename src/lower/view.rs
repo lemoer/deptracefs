@@ -19,22 +19,38 @@ pub type ViewId = String;
 pub type ViewMapper = InodeMapping<Arc<dyn FileHandler>>;
 
 pub struct View {
-    pub id: ViewId,
+    id: ViewId,
 
     // We keep track of the access handles for each lower inode ID,
     // since we only want to maintain one access handle per lower
     // inode ID.
-    pub access_handles: Mutex<HashMap<LowerInodeId, Arc<PassthroughFile>>>,
+    access_handles: Mutex<HashMap<LowerInodeId, Arc<PassthroughFile>>>,
 
-    pub lower_ctx: Arc<LowerContext>,
-    pub inode_mapping: Arc<ViewMapper>,
+    lower_ctx: Arc<LowerContext>,
+    inode_mapping: Arc<ViewMapper>,
 
-    // TODO: make this priv
-    pub action_processor: Arc<Mutex<MyActionProcessor>>,
+    action_processor: Arc<Mutex<MyActionProcessor>>,
     pub open_files: Arc<Mutex<OpenFiles>>
 }
 
 impl View {
+    pub fn new(
+        id: ViewId,
+        lower_ctx: Arc<LowerContext>,
+        inode_mapping: Arc<ViewMapper>,
+        action_processor: Arc<Mutex<MyActionProcessor>>,
+        open_files: Arc<Mutex<OpenFiles>>
+    ) -> Self {
+        Self {
+            id: id,
+            access_handles: Mutex::new(HashMap::new()),
+            lower_ctx: lower_ctx,
+            inode_mapping: inode_mapping,
+            action_processor: action_processor,
+            open_files: open_files,
+        }
+    }
+
     pub fn ensure_child_handler(
         self: &Arc<Self>,
         path_fd: OwnedFd,

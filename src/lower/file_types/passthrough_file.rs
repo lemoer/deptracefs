@@ -30,7 +30,6 @@ use crate::lower::view::View;
 use crate::basic_types::Location;
 
 use crate::action::Action;
-use crate::action::ActionProcessor;
 use crate::action::LookupOkResult;
 use crate::basic_types::LowerInodeId;
 use crate::helper::maybe_timeornow_to_timespec;
@@ -39,8 +38,6 @@ use crate::lower::fs::stat_to_fuser_kind;
 use crate::lower::fs::stat_to_fuser_stat;
 use crate::lower::file_handler::FileHandler;
 use crate::lower::file_types::static_dir::GetAttr;
-use crate::lower::open_files::OpenFiles;
-use crate::analysis::action_processor::MyActionProcessor;
 
 use fuser::{Request, ReplyEntry};
 use std::ffi::OsStr;
