@@ -41,6 +41,7 @@ use crate::lower::file_types::static_dir::GetAttr;
 
 use fuser::{Request, ReplyEntry};
 use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
 use fuser::Errno;
 use nix::errno::Errno as NixErrno;
 
@@ -111,12 +112,12 @@ impl PassthroughFile {
 
     fn resolve_child_inode(
         &self,
-        filename: &str
+        name: &OsStr
     ) -> Result<(INodeNo, stat::FileStat), String> {
         let res: Result<_, NixErrno> = self.with_path_fd(|parent_fd| {
             let path_fd = nix::fcntl::openat(
                 parent_fd.as_fd(),
-                filename,
+                name,
                 OFlag::O_PATH | OFlag::O_CLOEXEC,
                 Mode::empty()
             )?;
@@ -129,7 +130,7 @@ impl PassthroughFile {
         let Ok((path_fd, stat)) = res else {
             self.view.process_action(
                 Action::Lookup {
-                    location: Location { parent: self.file.lower_id.clone(), name: filename.to_string() },
+                    location: self.child_location(name),
                     result: Err(())
                 }
             );
@@ -149,7 +150,7 @@ impl PassthroughFile {
 
         self.view.process_action(
             Action::Lookup {
-                location: Location { parent: self.file.lower_id.clone(), name: filename.to_string() },
+                location: self.child_location(name),
                 result: Ok(LookupOkResult { lower_id, file_type })
             }
         );
@@ -162,6 +163,13 @@ impl PassthroughFile {
             fd: self.file.fd.clone(),
         }
     }
+
+    pub fn child_location(&self, name: &OsStr) -> Location<LowerInodeId> {
+        Location {
+            parent: self.file.lower_id.clone(),
+            name: name_to_string(name)
+        }
+    }
 }
 
 impl FileHandler for PassthroughFile {
@@ -172,11 +180,9 @@ impl FileHandler for PassthroughFile {
         name: &OsStr,
         reply: ReplyEntry
     ) {
-        let filename_lossy = name.to_string_lossy();
-
         let Ok((fuse_ino, stat_result))
             = self.resolve_child_inode(
-                &filename_lossy
+                &name
             )
         else {
             reply.error(Errno::ENOENT);
@@ -232,21 +238,23 @@ impl FileHandler for PassthroughFile {
         // if offset is 0 or 1
         for res_entry in dir.iter().skip(offset as usize) {
             let entry = res_entry.unwrap();
-            let filename = entry.file_name().to_string_lossy();
+            let name_c_str = entry.file_name();
+            let name = OsStr::from_bytes(name_c_str.to_bytes());
 
-            if filename == "." || filename == ".." {
+            if name == "." || name == ".." {
                 continue;
             }
 
             let (fuse_ino, stat_result)
                 = self.resolve_child_inode(
-                    &filename
-            ).expect("Failed to resolve child inode.");
+                    name
+                  )
+                  .expect("Failed to resolve child inode.");
 
             let fuser_kind = stat_to_fuser_kind(&stat_result);
 
             if reply.add(fuse_ino, offset_of_next_entry as u64,
-                         fuser_kind, filename.as_ref()) {
+                         fuser_kind, name) {
                 break;
             }
             offset_of_next_entry += 1;
@@ -279,17 +287,12 @@ impl FileHandler for PassthroughFile {
             )
         });
 
-        let name_as_string = name.to_str().unwrap().to_string();
-
         let fd = match openat_result {
             Ok(fd) => fd,
             Err(e) => {
                 self.view.process_action(
                     Action::Create {
-                        location: Location {
-                            parent: self.file.lower_id.clone(),
-                            name: name_as_string
-                        },
+                        location: self.child_location(name),
                         result: Err(e as i32)
                     }
                 );
@@ -332,10 +335,7 @@ impl FileHandler for PassthroughFile {
 
         self.view.process_action(
             Action::Create {
-                location: Location {
-                    parent: self.file.lower_id.clone(),
-                    name: name_as_string
-                },
+                location: self.child_location(name),
                 result: Ok(lower_id)
             }
         );
@@ -364,16 +364,11 @@ impl FileHandler for PassthroughFile {
             )
         });
 
-        let location_access_handle = Location {
-            parent: self.file.lower_id.clone(),
-            name: name.to_str().unwrap().to_string()
-        };
-
         match result {
             Ok(()) => {
                 self.view.process_action(
                     Action::Unlink {
-                        location: location_access_handle,
+                        location: self.child_location(name),
                         result: Ok(())
                     }
                 );
@@ -382,7 +377,7 @@ impl FileHandler for PassthroughFile {
             Err(errno) => {
                 self.view.process_action(
                     Action::Unlink {
-                        location: location_access_handle,
+                        location: self.child_location(name),
                         result: Err(errno as i32)
                     }
                 );
@@ -499,6 +494,8 @@ impl FileHandler for PassthroughFile {
             reply.error(Errno::ENOENT);
             return;
         };
+
+        // TODO: Action missing
 
         let fuser_stat = stat_to_fuser_stat(&ino, &stat);
         reply.attr(&TTL, &fuser_stat);
@@ -676,17 +673,12 @@ impl FileHandler for PassthroughFile {
             Ok((path_fd, stat))
         });
 
-        let name_as_string = name_to_string(name);
-
         let (path_fd, stat) = match res {
             Ok((path_fd, stat)) => (path_fd, stat),
             Err(e) => {
                 self.view.process_action(
                     Action::MakeDirectory { 
-                        location: Location {
-                            parent: self.file.lower_id.clone(),
-                            name: name_as_string
-                        },
+                        location: self.child_location(name),
                         result: Err(e as i32),
                     }
                 );
@@ -707,10 +699,7 @@ impl FileHandler for PassthroughFile {
 
         self.view.process_action(
             Action::MakeDirectory { 
-                location: Location {
-                    parent: self.file.lower_id.clone(),
-                    name: name_to_string(name)
-                },
+                location: self.child_location(name),
                 result: Ok(lower_id)
             }
         );
