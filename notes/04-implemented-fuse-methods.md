@@ -13,6 +13,7 @@
 - setattr()
 - release()
 - mkdir()
+- link()
 
 ## Not implemented yet
 
@@ -21,7 +22,6 @@
 - rmdir()
 - symlink()
 - rename()
-- link()
 - flush()
 - fsync()
 - fsyncdir()

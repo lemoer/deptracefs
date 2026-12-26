@@ -62,7 +62,7 @@ fn open_path_fd(source_fd: &OwnedFd) -> nix::Result<OwnedFd> {
 pub struct PassthroughFile {
     ino: INodeNo,
     file: Arc<FileData>,
-    view: Arc<View>,
+    pub view: Arc<View>,
 }
 
 impl PassthroughFile {
@@ -169,6 +169,10 @@ impl PassthroughFile {
             parent: self.file.lower_id.clone(),
             name: name_to_string(name)
         }
+    }
+
+    pub fn lower_id(&self) -> LowerInodeId {
+        self.file.lower_id.clone()
     }
 }
 
@@ -708,6 +712,10 @@ impl FileHandler for PassthroughFile {
 
         reply.entry(&TTL, &attr, fuser::Generation(0));
     }
+
+    fn as_passthrough(&self) -> Option<&PassthroughFile> {
+        Some(self)
+    }
 }
 
 pub struct SimpleInodeAccessHandleGetAttr {
@@ -731,4 +739,40 @@ impl GetAttr for SimpleInodeAccessHandleGetAttr {
 
         Ok(fuser_stat)
     }
+}
+
+pub enum PassthroughLinkResult {
+    Success(libc::stat),
+    LinkError(NixErrno),
+    StatError(NixErrno),
+}
+
+pub fn passthrough_link(
+    fh: &Arc<PassthroughFile>,
+    newparent_fh: &Arc<PassthroughFile>,
+    newname: &OsStr
+) -> PassthroughLinkResult {
+    fh.with_path_fd(|fd| {
+        newparent_fh.with_path_fd(|newparent_fd| {
+            let link_res = nix::unistd::linkat(
+                fd,
+                "",
+                newparent_fd,
+                newname,
+                AtFlags::AT_EMPTY_PATH
+            );
+
+            if let Err(err) = link_res {
+                return PassthroughLinkResult::LinkError(err);
+            }
+
+            let stat_res: Result<libc::stat, NixErrno>
+                = nix::sys::stat::fstat(fd);
+
+            match stat_res {
+                Ok(stat) => PassthroughLinkResult::Success(stat),
+                Err(err) => PassthroughLinkResult::StatError(err),
+            }
+        })
+    })
 }

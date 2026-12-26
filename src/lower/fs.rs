@@ -1,5 +1,6 @@
 
 use std::ops::Deref;
+use std::ptr;
 use std::sync::Arc;
 use std::sync::Mutex;
 
@@ -30,7 +31,11 @@ use fuser::Request;
 use fuser::WriteFlags;
 use nix::sys::stat;
 
+use crate::action::Action;
 use crate::lower::file_handler::FileHandler;
+use crate::lower::file_types::passthrough_file::PassthroughFile;
+use crate::lower::file_types::passthrough_file::PassthroughLinkResult;
+use crate::lower::file_types::passthrough_file::passthrough_link;
 use crate::lower::open_files::OpenFiles;
 
 thread_local! {
@@ -106,6 +111,12 @@ pub fn stat_to_fuser_stat(fuse_ino: &INodeNo, stat: &stat::FileStat) -> FileAttr
     }
 }
 
+fn nix_res_to_my_result(res: Result<(), nix::Error>) -> Result<(), i32> {
+    match res {
+        Ok(()) => Ok(()),
+        Err(e) => Err(e as i32),
+    }
+}
 
 pub trait FileHandlerResolver {
     type Handler: FileHandler + ?Sized;
@@ -190,6 +201,15 @@ where
             "process with user {} tried to access, but we run with user {}", uid, self.fuse_uid);
         assert!(self.fuse_gid == nix::unistd::Gid::from_raw(gid),
             "process with gid {} tried to access, but we run with group {}", gid, self.fuse_gid);
+    }
+
+    fn get_passthrough_fh(&self, ino: INodeNo) -> Option<Arc<PassthroughFile>> {
+        let Some(access_handle) = self.inode_mapping.get_file_handler(&ino)
+        else {
+            panic!("No access handle found for inode {}", ino.0);
+        };
+
+        access_handle.as_passthrough().map(|f| Arc::new(f.clone()))
     }
 }
 
@@ -481,5 +501,63 @@ where
         };
 
         parent_access_handle.mkdir(req, name, mode, umask, reply);
+    }
+
+    fn link(
+        &self,
+        req: &Request,
+        ino: INodeNo,
+        newparent: INodeNo,
+        newname: &OsStr,
+        reply: ReplyEntry,
+    ) {
+        self.assert_same_rights(req, ino);
+
+        let Some(fh)
+            = self.get_passthrough_fh(ino)
+        else {
+            reply.error(Errno::ENOTSUP);
+            return;
+        };
+
+        let Some(newparent_fh)
+            = self.get_passthrough_fh(newparent)
+        else {
+            reply.error(Errno::ENOTSUP);
+            return;
+        };
+
+        if !ptr::eq(fh.view.as_ref(), newparent_fh.view.as_ref()) {
+            // Hardlinks between different views are not allowed.
+            reply.error(Errno::EXDEV);
+            return;
+        }
+
+        let res
+            = passthrough_link(&fh, &newparent_fh, newname);
+
+        let link_res = match res {
+            PassthroughLinkResult::Success(stat) => {
+                let attr = stat_to_fuser_stat(&ino, &stat);
+                reply.entry(&TTL, &attr, fuser::Generation(0));
+                Ok(())
+            }
+            PassthroughLinkResult::LinkError(err) => {
+                reply.error(Errno::from_i32(err as i32));
+                Err(err)
+            }
+            PassthroughLinkResult::StatError(err) => {
+                reply.error(Errno::from_i32(err as i32));
+                Ok(()) // Link was sucessful
+            }
+        };
+
+        fh.view.process_action(
+            Action::Hardlink {
+                file: fh.lower_id(),
+                new_location: newparent_fh.child_location(newname),
+                result: nix_res_to_my_result(link_res),
+            }
+        );
     }
 }

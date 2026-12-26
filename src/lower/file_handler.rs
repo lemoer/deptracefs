@@ -3,6 +3,8 @@ use std::ffi::OsStr;
 use fuser::{FileHandle, ReplyDirectory};
 use fuser::Errno;
 
+use crate::lower::file_types::passthrough_file::PassthroughFile;
+
 pub trait FileHandler: Send + Sync {
 
     fn lookup_child(
@@ -116,5 +118,9 @@ pub trait FileHandler: Send + Sync {
         reply: ReplyEntry,
     ) {
         reply.error(Errno::ENOSYS);
+    }
+
+    fn as_passthrough(&self) -> Option<&PassthroughFile> {
+        None
     }
 }

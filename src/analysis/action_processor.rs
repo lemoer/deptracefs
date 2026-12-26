@@ -190,6 +190,7 @@ fn dir_tree_change(action: &Action) -> Option<DirectoryTreeChange> {
         Action::Read { .. } => None,
         Action::DirListing { .. } => None,
         Action::Write { .. } => None,
+        Action::Hardlink { .. } => None,
     }
 }
 
@@ -219,6 +220,7 @@ fn file_location_info(action: &Action) -> Option<FileLocationInfo> {
         Action::Lookup { .. } => None, // Fall through for failed lookups
         Action::Create { .. } => None, // Fall through for failed creates
         Action::MakeDirectory { .. } => None, // Fall through for failed dir cr.
+        Action::Hardlink { .. } => None, // File is already existing, so it has a FileRef already
         Action::Move { .. } => None,
         Action::Rename { .. } => None,
         Action::SetAttributes { .. } => None,

@@ -1,5 +1,5 @@
 use crate::lower::factory::init_fs;
-use std::io;
+use std::{assert_matches, io};
 use std::path::Path;
 use tempfile;
 use std::panic::{
@@ -61,6 +61,10 @@ fn expect_content(path: &Path, expected: &str) {
     assert_eq!(content, expected);
 }
 
+fn should_not_exist(path: &Path) {
+    assert!(!path.exists(), "Expected path {:?} to not exist", path);
+}
+
 #[test]
 fn simple_write_test() {
     with_test_fs(|lower, mount_a, mount_b| {
@@ -79,5 +83,50 @@ fn simple_write_test() {
         expect_content(&mount_a.join(name), new_content);
         expect_content(&mount_b.join(name), new_content);
         expect_content(&lower.join(name), new_content);
+    });
+}
+
+#[test]
+fn simple_hardlink_test() {
+    with_test_fs(|lower, mount_a, mount_b| {
+        let target = "foo.txt";
+        let link = "bar.txt";
+
+        write_file(&mount_a.join(target), "42\n");
+
+        // Cross device attempt
+        let res = std::fs::hard_link(
+            &mount_a.join(target),
+            &mount_b.join(link)
+        );
+        assert!(
+            res.unwrap_err().kind() == std::io::ErrorKind::CrossesDevices,
+            "Expected cross-device hard link to fail"
+        );
+
+        expect_content(&mount_a.join(target), "42\n");
+        expect_content(&mount_b.join(target), "42\n");
+        expect_content(&lower.join(target), "42\n");
+        should_not_exist(&mount_a.join(link));
+        should_not_exist(&mount_b.join(link));
+        should_not_exist(&lower.join(link));
+
+        // Valid hard link within the same device
+        let res = std::fs::hard_link(
+            &mount_a.join(target),
+            &mount_a.join(link)
+        );
+        assert_matches!(res, Ok(()), "Expected hard link to succeed");
+
+        expect_content(&mount_a.join(target), "42\n");
+        expect_content(&mount_a.join(link), "42\n");
+        expect_content(&lower.join(target), "42\n");
+
+        write_file(&mount_b.join(link), "43\n");
+
+        expect_content(&mount_a.join(target), "43\n");
+        expect_content(&mount_a.join(link), "43\n");
+        expect_content(&lower.join(target), "43\n");
+        expect_content(&lower.join(link), "43\n");
     });
 }
