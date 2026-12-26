@@ -200,7 +200,7 @@ struct FileLocationInfo {
 }
 
 // "file" means directories and regular files here
-fn file_location_info(action: &Action) -> Option<FileLocationInfo> {
+fn new_file_discovery(action: &Action) -> Option<FileLocationInfo> {
     match action {
         Action::Create {
             location,
@@ -242,7 +242,7 @@ impl ActionProcessor for Arc<Mutex<MyActionProcessor>> {
             );
         }
 
-        if let Some(loc_info) = file_location_info(&action) {
+        if let Some(loc_info) = new_file_discovery(&action) {
             let file_lower_id = loc_info.file_lower_id;
 
             // Reborrow independently, so the compiler can prove valid use
