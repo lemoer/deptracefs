@@ -68,6 +68,7 @@ pub enum Action {
     MakeDirectory { location: Location<LID>, result: OrErrno<LID> },
     Hardlink { file: LID, new_location: Location<LID>, result: OkOrErrno },
     Rename { old_location: Location<LID>, new_location: Location<LID>, result: OkOrErrno },
+    RemoveDirectory { location: Location<LID>, result: OkOrErrno },
 }
 
 impl fmt::Display for Action {
@@ -84,6 +85,9 @@ impl fmt::Display for Action {
             }
             Action::Rename { old_location, new_location, result } => {
                 write!(f, "Rename {{ old_location: {}, new_location: {} }} -> {:?}", old_location.lower_repr(), new_location.lower_repr(), result)
+            }
+            Action::RemoveDirectory { location, result } => {
+                write!(f, "RemoveDirectory {} -> {:?}", location.lower_repr(), result)
             }
             Action::Create { location, result } => {
                 write!(f, "Create {} -> {}", location.lower_repr(), result.lower_repr())

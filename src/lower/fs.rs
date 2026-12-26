@@ -39,6 +39,7 @@ use crate::lower::file_types::passthrough_file::PassthroughFile;
 use crate::lower::file_types::passthrough_file::PassthroughLinkResult;
 use crate::lower::file_types::passthrough_file::passthrough_link;
 use crate::lower::file_types::passthrough_file::passthrough_rename;
+use crate::lower::file_types::passthrough_file::passthrough_rmdir;
 use crate::lower::open_files::OpenFiles;
 
 thread_local! {
@@ -605,6 +606,35 @@ where
             Action::Rename {
                 old_location: parent_fh.child_location(name),
                 new_location: newparent_fh.child_location(newname),
+                result: nix_res_to_i32_result(res),
+            }
+        );
+
+        match res {
+            Ok(_) => reply.ok(),
+            Err(errno) => reply.error(Errno::from_i32(errno as i32)),
+        }
+    }
+
+    fn rmdir(
+        &self,
+        req: &Request,
+        parent: INodeNo,
+        name: &OsStr,
+        reply: ReplyEmpty,
+    ) {
+        self.assert_same_rights(req, parent);
+
+        let Some(parent_fh) = self.get_passthrough_fh(parent) else {
+            reply.error(Errno::ENOTSUP);
+            return;
+        };
+
+        let res = passthrough_rmdir(&parent_fh, name);
+
+        parent_fh.view.process_action(
+            Action::RemoveDirectory {
+                location: parent_fh.child_location(name),
                 result: nix_res_to_i32_result(res),
             }
         );

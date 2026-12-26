@@ -65,6 +65,10 @@ fn should_not_exist(path: &Path) {
     assert!(!path.exists(), "Expected path {:?} to not exist", path);
 }
 
+fn should_exist(path: &Path) {
+    assert!(path.exists(), "Expected path {:?} to exist", path);
+}
+
 #[test]
 fn simple_write_test() {
     with_test_fs(|lower, mount_a, mount_b| {
@@ -189,5 +193,44 @@ fn simple_rename_folder_test() {
         should_not_exist(&mount_a.join(source));
         should_not_exist(&mount_b.join(source));
         should_not_exist(&lower.join(source));
+    });
+}
+
+#[test]
+fn simple_remove_directory_test() {
+    with_test_fs(|lower, mount_a, mount_b| {
+        let dir = "foo";
+        let file = "foo.txt";
+
+        std::fs::create_dir(&mount_a.join(dir)).unwrap();
+
+        should_exist(&mount_a.join(dir));
+        should_exist(&mount_b.join(dir));
+        should_exist(&lower.join(dir));
+
+        // Create a file, so remove_dir() should fail
+
+        write_file(&mount_a.join(dir).join(file), "42\n");
+
+        should_exist(&mount_a.join(dir).join(file));
+        should_exist(&mount_b.join(dir).join(file));
+        should_exist(&lower.join(dir).join(file));
+        expect_content(&mount_a.join(dir).join(file), "42\n");
+        expect_content(&mount_b.join(dir).join(file), "42\n");
+        expect_content(&lower.join(dir).join(file), "42\n");
+
+        let res = std::fs::remove_dir(&mount_a.join(dir));
+        assert!(
+            res.unwrap_err().kind() == std::io::ErrorKind::DirectoryNotEmpty,
+            "Expected remove_dir to fail for non-empty directory"
+        );
+
+        // Remove the file, so remove_dir() should succeed
+        std::fs::remove_file(&mount_b.join(dir).join(file)).unwrap();
+        std::fs::remove_dir(&mount_a.join(dir)).unwrap();
+
+        should_not_exist(&mount_a.join(dir));
+        should_not_exist(&mount_b.join(dir));
+        should_not_exist(&lower.join(dir));
     });
 }

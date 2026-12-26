@@ -24,6 +24,7 @@ use nix::sys::stat::Mode;
 use nix::sys::stat::futimens;
 use nix::unistd::Gid;
 use nix::unistd::Uid;
+use nix::unistd::UnlinkatFlags;
 use nix::unistd::fchownat;
 use nix::unistd::ftruncate;
 
@@ -823,4 +824,17 @@ pub fn passthrough_rename(
             )
         }
     }
+}
+
+pub fn passthrough_rmdir(
+    parent_fh: &Arc<PassthroughFile>,
+    name: &OsStr
+) -> NixResult<()> {
+    let parent_fd = parent_fh.file.fd.lock().unwrap();
+
+    nix::unistd::unlinkat(
+        &parent_fd.as_fd(),
+        name,
+        UnlinkatFlags::RemoveDir
+    )
 }

@@ -143,12 +143,19 @@ impl DirectoryTree {
         Self::_assert_action_on_regular_dir(old_location, "move");
     }
 
-    pub fn remove_directory(&self, dir: LowerInodeId) {
+    pub fn remove_directory(&self, old_location: Location<LowerInodeId>) {
         let mut data_lock
             = self.data.lock().unwrap();
         
+        let maybe_lower_id = data_lock.lookup.remove(&old_location);
+
+        let Some(lower_id) = maybe_lower_id else {
+            // Directory was not registered, nothing to remove (maybe, it's even a file, so we ignore it)
+            return;
+        };
+
         let old_location = data_lock.reverse_lookup.insert(
-            dir.clone(),
+            lower_id.clone(),
             DirLocation::Unlinked
         );
 

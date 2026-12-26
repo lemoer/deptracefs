@@ -175,6 +175,9 @@ fn dir_tree_change(dir_tree: &DirectoryTree, action: &Action) {
         } => {
             dir_tree.move_file(old_location.clone(), new_location.clone());
         },
+        Action::RemoveDirectory { location, result: Ok(()) } => {
+            dir_tree.remove_directory(location.clone());
+        },
         Action::Lookup { // File lookups or failed directory lookups
             ..
         } => (),
@@ -183,6 +186,7 @@ fn dir_tree_change(dir_tree: &DirectoryTree, action: &Action) {
             ..
         } => (),
         Action::Rename { result: Err(_), .. } => (), // Failed rename
+        Action::RemoveDirectory { result: Err(_), .. } => (), // Failed remove directory
         Action::Create { .. } => (),
         Action::SetAttributes { .. } => (),
         Action::Unlink { .. } => (),
@@ -226,6 +230,7 @@ fn new_file_discovery(action: &Action) -> Option<FileLocationInfo> {
         Action::Read { .. } => None,
         Action::DirListing { .. } => None,
         Action::Write { .. } => None,
+        Action::RemoveDirectory { .. } => None,
     }
 }
 
