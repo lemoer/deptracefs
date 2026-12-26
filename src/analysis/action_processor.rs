@@ -1,6 +1,7 @@
 
 use std::collections::HashMap;
 
+use crate::analysis::directory_tree;
 use crate::analysis::file_id::FileIDGenerator;
 use crate::analysis::file_id::FileRef;
 use std::sync::Arc;
@@ -151,12 +152,7 @@ impl MyActionProcessor {
     }
 }
 
-struct DirectoryTreeChange {
-    location: Location<LowerInodeId>,
-    lower_id: LowerInodeId,
-}
-
-fn dir_tree_change(action: &Action) -> Option<DirectoryTreeChange> {
+fn dir_tree_change(dir_tree: &DirectoryTree, action: &Action) {
     match action {
         Action::Lookup {
             location,
@@ -168,30 +164,28 @@ fn dir_tree_change(action: &Action) -> Option<DirectoryTreeChange> {
             location,
             result: Ok(lower_id)
         } => {
-            // Handle directory change
-            let change = DirectoryTreeChange {
-                lower_id: lower_id.clone(),
-                location: location.clone(),
-            };
-            Some(change)
+            dir_tree.learn_directory(
+                lower_id.clone(),
+                location.clone(),
+            );
         }
         Action::Lookup { // File lookups or failed directory lookups
             ..
-        } => None,
+        } => (),
         Action::MakeDirectory {
             result: Err(_),
             ..
-        } => None,
-        Action::Create { .. } => None,
+        } => (),
+        Action::Create { .. } => (),
         Action::Move { .. } => todo!(),
         Action::Rename { .. } => todo!(),
-        Action::SetAttributes { .. } => None,
-        Action::Unlink { .. } => None,
-        Action::Read { .. } => None,
-        Action::DirListing { .. } => None,
-        Action::Write { .. } => None,
-        Action::Hardlink { .. } => None,
-    }
+        Action::SetAttributes { .. } => (),
+        Action::Unlink { .. } => (),
+        Action::Read { .. } => (),
+        Action::DirListing { .. } => (),
+        Action::Write { .. } => (),
+        Action::Hardlink { .. } => (),
+    };
 }
 
 struct FileLocationInfo {
@@ -235,12 +229,7 @@ impl ActionProcessor for Arc<Mutex<MyActionProcessor>> {
     fn process(&self, user: UserId, action: Action) {
         let mut self_guard = self.lock().unwrap();
 
-        if let Some(change) = dir_tree_change(&action) {
-            self_guard.directory_tree.learn_directory(
-                change.lower_id,
-                change.location,
-            );
-        }
+        dir_tree_change(&self_guard.directory_tree, &action);
 
         if let Some(loc_info) = new_file_discovery(&action) {
             let file_lower_id = loc_info.file_lower_id;
