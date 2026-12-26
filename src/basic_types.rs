@@ -1,10 +1,16 @@
 use std::fmt::Debug;
 use nix::sys::stat;
 
-#[derive(Clone)]
+#[derive(Clone,Hash,Eq,PartialEq)]
 pub struct Location<P> {
     pub parent: P,
     pub name: String,
+}
+
+impl<P: std::fmt::Display> std::fmt::Display for Location<P> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.parent, self.name)
+    }
 }
 
 #[derive(Eq, Hash, PartialEq, Clone)]

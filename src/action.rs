@@ -67,8 +67,7 @@ pub enum Action {
     SetAttributes { file: LID },
     MakeDirectory { location: Location<LID>, result: OrErrno<LID> },
     Hardlink { file: LID, new_location: Location<LID>, result: OkOrErrno },
-    Rename { file: LID, new_name: String },
-    Move { file: LID, new_parent: LID },
+    Rename { old_location: Location<LID>, new_location: Location<LID>, result: OkOrErrno },
 }
 
 impl fmt::Display for Action {
@@ -83,14 +82,11 @@ impl fmt::Display for Action {
             Action::Write { file } => {
                 write!(f, "Write {{ file: {} }}", file.lower_repr())
             }
-            Action::Rename { file, new_name } => {
-                write!(f, "Rename {{ file: {}, new_name: {} }}", file.lower_repr(), new_name)
+            Action::Rename { old_location, new_location, result } => {
+                write!(f, "Rename {{ old_location: {}, new_location: {} }} -> {:?}", old_location.lower_repr(), new_location.lower_repr(), result)
             }
             Action::Create { location, result } => {
                 write!(f, "Create {} -> {}", location.lower_repr(), result.lower_repr())
-            }
-            Action::Move { file, new_parent } => {
-                write!(f, "Move {{ file: {}, new_parent: {} }}", file.lower_repr(), new_parent.lower_repr())
             }
             Action::DirListing { dir } => {
                 write!(f, "DirListing {{ dir: {} }}", dir.lower_repr())

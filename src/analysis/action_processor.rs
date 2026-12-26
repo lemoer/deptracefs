@@ -1,7 +1,6 @@
 
 use std::collections::HashMap;
 
-use crate::analysis::directory_tree;
 use crate::analysis::file_id::FileIDGenerator;
 use crate::analysis::file_id::FileRef;
 use std::sync::Arc;
@@ -169,6 +168,13 @@ fn dir_tree_change(dir_tree: &DirectoryTree, action: &Action) {
                 location.clone(),
             );
         }
+        Action::Rename {
+            old_location,
+            new_location,
+            result: Ok(())
+        } => {
+            dir_tree.move_file(old_location.clone(), new_location.clone());
+        },
         Action::Lookup { // File lookups or failed directory lookups
             ..
         } => (),
@@ -176,9 +182,8 @@ fn dir_tree_change(dir_tree: &DirectoryTree, action: &Action) {
             result: Err(_),
             ..
         } => (),
+        Action::Rename { result: Err(_), .. } => (), // Failed rename
         Action::Create { .. } => (),
-        Action::Move { .. } => todo!(),
-        Action::Rename { .. } => todo!(),
         Action::SetAttributes { .. } => (),
         Action::Unlink { .. } => (),
         Action::Read { .. } => (),
@@ -215,8 +220,7 @@ fn new_file_discovery(action: &Action) -> Option<FileLocationInfo> {
         Action::Create { .. } => None, // Fall through for failed creates
         Action::MakeDirectory { .. } => None, // Fall through for failed dir cr.
         Action::Hardlink { .. } => None, // File is already existing, so it has a FileRef already
-        Action::Move { .. } => None,
-        Action::Rename { .. } => None,
+        Action::Rename { .. } => None,   // File is already existing, so it has a FileRef already
         Action::SetAttributes { .. } => None,
         Action::Unlink { .. } => None,
         Action::Read { .. } => None,

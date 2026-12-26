@@ -21,6 +21,7 @@ use fuser::FopenFlags;
 use fuser::INodeNo;
 use fuser::LockOwner;
 use fuser::OpenFlags;
+use fuser::RenameFlags;
 use fuser::ReplyAttr;
 use fuser::ReplyData;
 use fuser::ReplyDirectory;
@@ -37,6 +38,7 @@ use crate::lower::file_types::passthrough_file::NixResult;
 use crate::lower::file_types::passthrough_file::PassthroughFile;
 use crate::lower::file_types::passthrough_file::PassthroughLinkResult;
 use crate::lower::file_types::passthrough_file::passthrough_link;
+use crate::lower::file_types::passthrough_file::passthrough_rename;
 use crate::lower::open_files::OpenFiles;
 
 thread_local! {
@@ -218,6 +220,27 @@ where
             Ok(val) => val,
             Err(errno) => panic!("Expected success for meta op {} but got error: {}", op_name, errno),
         }
+    }
+
+    fn get_fh_in_same_view(
+        &self,
+        ino1: INodeNo,
+        ino2: INodeNo,
+    ) -> Result<(Arc<PassthroughFile>, Arc<PassthroughFile>), Errno> {
+        let Some(fh1)
+            = self.get_passthrough_fh(ino1)
+        else {
+            return Err(Errno::ENOTSUP);
+        };
+        let Some(fh2)
+            = self.get_passthrough_fh(ino2)
+        else {
+            return Err(Errno::ENOTSUP);
+        };
+        if !ptr::eq(fh1.view.as_ref(), fh2.view.as_ref()) {
+            return Err(Errno::EXDEV);
+        }
+        Ok((fh1, fh2))
     }
 }
 
@@ -521,25 +544,13 @@ where
     ) {
         self.assert_same_rights(req, ino);
 
-        let Some(fh)
-            = self.get_passthrough_fh(ino)
-        else {
-            reply.error(Errno::ENOTSUP);
-            return;
+        let (fh, newparent_fh) = match self.get_fh_in_same_view(ino, newparent) {
+            Ok(value) => value,
+            Err(errno) => {
+                reply.error(errno);
+                return;
+            }
         };
-
-        let Some(newparent_fh)
-            = self.get_passthrough_fh(newparent)
-        else {
-            reply.error(Errno::ENOTSUP);
-            return;
-        };
-
-        if !ptr::eq(fh.view.as_ref(), newparent_fh.view.as_ref()) {
-            // Hardlinks between different views are not allowed.
-            reply.error(Errno::EXDEV);
-            return;
-        }
 
         let res
             = passthrough_link(&fh, &newparent_fh, newname);
@@ -564,6 +575,43 @@ where
                 reply.error(Errno::from_i32(errno as i32));
                 return;
             }
+        }
+    }
+
+    fn rename(
+        &self,
+        req: &Request,
+        parent: INodeNo,
+        name: &OsStr,
+        newparent: INodeNo,
+        newname: &OsStr,
+        flags: RenameFlags,
+        reply: ReplyEmpty,
+    ) {
+        self.assert_same_rights(req, parent);
+
+        let (parent_fh, newparent_fh)
+            = match self.get_fh_in_same_view(parent, newparent) {
+                Ok(value) => value,
+                Err(errno) => {
+                    reply.error(errno);
+                    return;
+                }
+            };
+
+        let res = passthrough_rename(&parent_fh, &newparent_fh, name, newname, flags);
+
+        parent_fh.view.process_action(
+            Action::Rename {
+                old_location: parent_fh.child_location(name),
+                new_location: newparent_fh.child_location(newname),
+                result: nix_res_to_i32_result(res),
+            }
+        );
+
+        match res {
+            Ok(_) => reply.ok(),
+            Err(errno) => reply.error(Errno::from_i32(errno as i32)),
         }
     }
 }

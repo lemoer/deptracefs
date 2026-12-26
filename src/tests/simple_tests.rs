@@ -130,3 +130,64 @@ fn simple_hardlink_test() {
         expect_content(&lower.join(link), "43\n");
     });
 }
+
+#[test]
+fn simple_rename_test() {
+    with_test_fs(|lower, mount_a, mount_b| {
+        let source = "foo.txt";
+        let target = "bar.txt";
+
+        write_file(&mount_a.join(source), "42\n");
+
+        should_not_exist(&mount_a.join(target));
+        should_not_exist(&mount_b.join(target));
+        should_not_exist(&lower.join(target));
+
+        // cross-device rename attempt should fail
+        let res = std::fs::rename(&mount_a.join(source), &mount_b.join(target));
+        assert!(
+            res.unwrap_err().kind() == std::io::ErrorKind::CrossesDevices,
+            "Expected cross-device rename to fail"
+        );
+
+        std::fs::rename(&mount_a.join(source), &mount_a.join(target)).unwrap();
+
+        expect_content(&mount_a.join(target), "42\n");
+        expect_content(&mount_b.join(target), "42\n");
+        expect_content(&lower.join(target), "42\n");
+        should_not_exist(&mount_a.join(source));
+        should_not_exist(&mount_b.join(source));
+        should_not_exist(&lower.join(source));
+
+    });
+}
+
+#[test]
+fn simple_rename_folder_test() {
+    with_test_fs(|lower, mount_a, mount_b| {
+        let source = "foo";
+        let target = "bar";
+
+        println!("Creating directory: {}", source);
+        std::fs::create_dir(&mount_a.join(source)).unwrap();
+        println!("Directory created: {}", source);
+
+        should_not_exist(&mount_a.join(target));
+        should_not_exist(&mount_b.join(target));
+        should_not_exist(&lower.join(target));
+
+        // cross-device rename attempt should fail
+        let res = std::fs::rename(&mount_a.join(source), &mount_b.join(target));
+        assert!(
+            res.unwrap_err().kind() == std::io::ErrorKind::CrossesDevices,
+            "Expected cross-device rename to fail"
+        );
+
+        println!("Renaming directory: {} -> {}", source, target);
+        std::fs::rename(&mount_a.join(source), &mount_a.join(target)).unwrap();
+
+        should_not_exist(&mount_a.join(source));
+        should_not_exist(&mount_b.join(source));
+        should_not_exist(&lower.join(source));
+    });
+}

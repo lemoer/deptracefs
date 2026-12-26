@@ -2,6 +2,7 @@
 use std::os::fd::AsFd;
 use std::os::fd::AsRawFd;
 use std::os::fd::OwnedFd;
+use std::ptr;
 use std::sync::Arc;
 use std::sync::Mutex;
 
@@ -11,6 +12,7 @@ use fuser::FileType;
 use fuser::FopenFlags;
 use fuser::INodeNo;
 
+use fuser::RenameFlags;
 use fuser::ReplyAttr;
 use nix::dir::Dir;
 use nix::fcntl::AtFlags;
@@ -783,4 +785,42 @@ pub fn passthrough_link(
             PassthroughLinkResult::LinkSucceeded(stat_res)
         })
     })
+}
+
+pub fn passthrough_rename(
+    parent_fh: &Arc<PassthroughFile>,
+    newparent_fh: &Arc<PassthroughFile>,
+    name: &OsStr,
+    newname: &OsStr,
+    flags: RenameFlags
+) -> NixResult<()> {
+    let flags_conv = nix::fcntl::RenameFlags::from_bits_truncate(flags.bits());
+
+    let parent_fd = parent_fh.file.fd.lock().unwrap();
+
+    // Lock has to be taken only once, so we divide the cases here
+    let same_parent = ptr::eq(parent_fh.file.as_ref(), newparent_fh.file.as_ref());
+
+    return match same_parent {
+        true => {
+            nix::fcntl::renameat2(
+                &parent_fd.as_fd(),
+                name,
+                &parent_fd.as_fd(),
+                newname,
+                flags_conv
+            )
+        }
+        false => {
+            let newparent_fd = newparent_fh.file.fd.lock().unwrap();
+
+            nix::fcntl::renameat2(
+                &parent_fd.as_fd(),
+                name,
+                &newparent_fd.as_fd(),
+                newname,
+                flags_conv
+            )
+        }
+    }
 }

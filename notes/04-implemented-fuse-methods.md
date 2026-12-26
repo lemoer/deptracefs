@@ -14,6 +14,7 @@
 - release()
 - mkdir()
 - link()
+- rename()
 
 ## Not implemented yet
 
@@ -21,7 +22,6 @@
 - mknod()
 - rmdir()
 - symlink()
-- rename()
 - flush()
 - fsync()
 - fsyncdir()
