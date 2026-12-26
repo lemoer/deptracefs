@@ -33,6 +33,7 @@ use nix::sys::stat;
 
 use crate::action::Action;
 use crate::lower::file_handler::FileHandler;
+use crate::lower::file_types::passthrough_file::NixResult;
 use crate::lower::file_types::passthrough_file::PassthroughFile;
 use crate::lower::file_types::passthrough_file::PassthroughLinkResult;
 use crate::lower::file_types::passthrough_file::passthrough_link;
@@ -111,7 +112,7 @@ pub fn stat_to_fuser_stat(fuse_ino: &INodeNo, stat: &stat::FileStat) -> FileAttr
     }
 }
 
-fn nix_res_to_my_result(res: Result<(), nix::Error>) -> Result<(), i32> {
+fn nix_res_to_i32_result(res: Result<(), nix::Error>) -> Result<(), i32> {
     match res {
         Ok(()) => Ok(()),
         Err(e) => Err(e as i32),
@@ -210,6 +211,13 @@ where
         };
 
         access_handle.as_passthrough().map(|f| Arc::new(f.clone()))
+    }
+
+    fn expect_success<T2>(&self, res: NixResult<T2>, op_name: &str) -> T2 {
+        match res {
+            Ok(val) => val,
+            Err(errno) => panic!("Expected success for meta op {} but got error: {}", op_name, errno),
+        }
     }
 }
 
@@ -536,28 +544,26 @@ where
         let res
             = passthrough_link(&fh, &newparent_fh, newname);
 
-        let link_res = match res {
-            PassthroughLinkResult::Success(stat) => {
-                let attr = stat_to_fuser_stat(&ino, &stat);
-                reply.entry(&TTL, &attr, fuser::Generation(0));
-                Ok(())
-            }
-            PassthroughLinkResult::LinkError(err) => {
-                reply.error(Errno::from_i32(err as i32));
-                Err(err)
-            }
-            PassthroughLinkResult::StatError(err) => {
-                reply.error(Errno::from_i32(err as i32));
-                Ok(()) // Link was sucessful
-            }
-        };
-
         fh.view.process_action(
             Action::Hardlink {
                 file: fh.lower_id(),
                 new_location: newparent_fh.child_location(newname),
-                result: nix_res_to_my_result(link_res),
+                result: nix_res_to_i32_result(res.link_res()),
             }
         );
+
+        match res {
+            PassthroughLinkResult::LinkSucceeded(
+                stat_res
+            ) => {
+                let stat = self.expect_success(stat_res, "stat");
+                let attr = stat_to_fuser_stat(&ino, &stat);
+                reply.entry(&TTL, &attr, fuser::Generation(0));
+            }
+            PassthroughLinkResult::LinkError(errno) => {
+                reply.error(Errno::from_i32(errno as i32));
+                return;
+            }
+        }
     }
 }

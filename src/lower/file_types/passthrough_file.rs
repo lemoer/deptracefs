@@ -741,10 +741,21 @@ impl GetAttr for SimpleInodeAccessHandleGetAttr {
     }
 }
 
+pub type NixResult<T> = Result<T, NixErrno>;
+
 pub enum PassthroughLinkResult {
-    Success(libc::stat),
     LinkError(NixErrno),
-    StatError(NixErrno),
+    LinkSucceeded(NixResult<libc::stat>),
+}
+
+impl PassthroughLinkResult {
+    pub fn link_res(&self) -> NixResult<()> {
+        match self {
+            PassthroughLinkResult::LinkSucceeded(_) => Ok(()),
+            PassthroughLinkResult::LinkError(errno)
+                => Err(errno.to_owned()),
+        }
+    }
 }
 
 pub fn passthrough_link(
@@ -769,10 +780,7 @@ pub fn passthrough_link(
             let stat_res: Result<libc::stat, NixErrno>
                 = nix::sys::stat::fstat(fd);
 
-            match stat_res {
-                Ok(stat) => PassthroughLinkResult::Success(stat),
-                Err(err) => PassthroughLinkResult::StatError(err),
-            }
+            PassthroughLinkResult::LinkSucceeded(stat_res)
         })
     })
 }
