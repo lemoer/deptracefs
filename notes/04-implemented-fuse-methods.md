@@ -19,11 +19,11 @@
 - readlink()
 - symlink()
 - mknod()
+- fsync()
 
 ## Not implemented yet
 
 - flush()
-- fsync()
 - fsyncdir()
 - access()
 - getlk()

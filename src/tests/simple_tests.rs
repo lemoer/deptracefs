@@ -349,3 +349,24 @@ fn simple_fd_seek() {
         assert_eq!(buf_once_more, b"89");
     });
 }
+
+#[test]
+fn simple_sync_file() {
+    // This test only checks if the call runs sucessfully, since checking
+    // on the lower file system if an fsync actually happened is non-trivial
+    // and not checked here.
+
+    with_test_fs(|lower, mount_a, mount_b| {
+        let name = "foo_sync";
+
+        write_file(&mount_a.join(name), "content");
+
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&mount_a.join(name))
+            .unwrap();
+
+        file.sync_all().unwrap();
+    });
+}

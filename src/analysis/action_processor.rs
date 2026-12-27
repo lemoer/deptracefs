@@ -198,6 +198,7 @@ fn dir_tree_change(dir_tree: &DirectoryTree, action: &Action) {
         Action::ReadSymbolicLink { .. } => (),
         Action::CreateSymbolicLink { .. } => (),
         Action::MakeNode { .. } => (), // mknod() does not allow directory creation according to man 2 mknod
+        Action::SyncFile { .. } => (), // SyncFile does not change the directory tree
     };
 }
 
@@ -246,6 +247,7 @@ fn new_file_discovery(action: &Action) -> Option<FileLocationInfo> {
         Action::Write { .. } => None,
         Action::RemoveDirectory { .. } => None,
         Action::ReadSymbolicLink { .. } => None,
+        Action::SyncFile { .. } => None, // SyncFile does not create a new file
     }
 }
 

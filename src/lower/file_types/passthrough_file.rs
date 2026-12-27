@@ -2,6 +2,7 @@
 use std::ffi::OsString;
 use std::os::fd::AsFd;
 use std::os::fd::AsRawFd;
+use std::os::fd::BorrowedFd;
 use std::os::fd::OwnedFd;
 use std::path::Path;
 use std::ptr;
@@ -916,4 +917,15 @@ pub fn passthrough_mknod(
 
         OpResultWithAdditionalStat::OpSucceeded(stat_res)
     })
+}
+
+pub fn passthrough_fsync(
+    fd: BorrowedFd,
+    datasync: bool
+) -> NixResult<()> {
+    if datasync {
+        nix::unistd::fdatasync(&fd)
+    } else {
+        nix::unistd::fsync(&fd)
+    }
 }

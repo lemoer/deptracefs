@@ -45,6 +45,7 @@ use crate::lower::file_types::passthrough_file::NixResult;
 use crate::lower::file_types::passthrough_file::PassthroughFile;
 use crate::lower::file_types::passthrough_file::OpResultWithAdditionalStat;
 use crate::lower::file_types::passthrough_file::name_to_string;
+use crate::lower::file_types::passthrough_file::passthrough_fsync;
 use crate::lower::file_types::passthrough_file::passthrough_link;
 use crate::lower::file_types::passthrough_file::passthrough_mknod;
 use crate::lower::file_types::passthrough_file::passthrough_readlink;
@@ -272,6 +273,13 @@ where
             }
             OpResultWithAdditionalStat::OpError(errno) => Err(errno.clone() as i32),
         }
+    }
+
+    fn expect_passthrough_fh(&self, ino: INodeNo) -> Arc<PassthroughFile> {
+        let Some(fh) = self.get_passthrough_fh(ino) else {
+            panic!("No access handle found for inode {}", ino.0);
+        };
+        fh
     }
 }
 
@@ -820,5 +828,40 @@ where
                 reply.error(Errno::from_i32(errno as i32))
             }
         }
+    }
+
+    fn fsync(
+        &self,
+        req: &Request,
+        ino: INodeNo,
+        fh: FileHandle,
+        datasync: bool,
+        reply: ReplyEmpty,
+    ) {
+        self.assert_same_rights(req, ino);
+
+        let open_files_lock = self.open_files.lock().unwrap();
+
+        let Some(fd) = open_files_lock.get(fh) else {
+            reply.error(Errno::EBADF);
+            return;
+        };
+
+        drop(open_files_lock);
+
+        let res = passthrough_fsync(fd.as_fd(), datasync);
+
+        let fh = self.expect_passthrough_fh(ino);
+        fh.view.process_action(
+            Action::SyncFile {
+                file: fh.lower_id()
+            }
+        );
+
+        match res {
+            Ok(_) => reply.ok(),
+            Err(errno) => reply.error(Errno::from_i32(errno as i32)),
+        }
+
     }
 }
