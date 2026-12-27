@@ -87,11 +87,17 @@ const STATS_PER_THREAD_ATTR: FileAttr = FileAttr {
 };
 
 pub fn stat_to_fuser_kind(stat: &stat::FileStat) -> FileType {
-    match stat.st_mode & 0o170000 {
-        0o040000 => FileType::Directory,
-        0o100000 => FileType::RegularFile,
-        0o120000 => FileType::Symlink,
-        _ => FileType::RegularFile, // Default to regular file for other types
+    let kind = stat::SFlag::from_bits_truncate(stat.st_mode) & stat::SFlag::S_IFMT;
+
+    match kind {
+        stat::SFlag::S_IFIFO => FileType::NamedPipe,
+        stat::SFlag::S_IFCHR => FileType::CharDevice,
+        stat::SFlag::S_IFDIR => FileType::Directory,
+        stat::SFlag::S_IFBLK => FileType::BlockDevice,
+        stat::SFlag::S_IFREG => FileType::RegularFile,
+        stat::SFlag::S_IFLNK => FileType::Symlink,
+        stat::SFlag::S_IFSOCK => FileType::Socket,
+        _ => panic!("Unknown file type: {:o}", kind.bits()),
     }
 }
 
