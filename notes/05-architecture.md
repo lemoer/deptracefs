@@ -21,6 +21,10 @@ Actions |      (passes an instance of Action and UserId)
 
 ```
 
+## Key Assumptions
+
+- A1: Lower fs is not modified externally during run (only through this fs)!
+
 ## Decisions
 
 - D1: The same directory can be mounted in multiple locations (called views).
