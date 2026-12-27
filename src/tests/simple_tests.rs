@@ -1,4 +1,5 @@
 use crate::lower::factory::init_fs;
+use std::io::{Read, Seek};
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::{assert_matches, io, path};
 use std::path::Path;
@@ -310,5 +311,41 @@ fn simple_mknod_char_device() {
         let meta = std::fs::metadata(&mount_b.join(name)).unwrap();
         assert!(meta.file_type().is_char_device());
         assert_eq!(meta.mode(), 0o20644);
+    });
+}
+
+#[test]
+fn simple_fd_seek() {
+    with_test_fs(|lower, mount_a, mount_b| {
+        let name = "foo_fd";
+        let content = "123456789\n";
+
+        write_file(&mount_a.join(name), content);
+
+        // here, we check seeking and so on.
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&mount_a.join(name))
+            .unwrap();
+
+        let mut buf = vec![0; 2];
+        file.read(&mut buf).unwrap();
+
+        assert_eq!(buf, b"12");
+
+        file.seek(std::io::SeekFrom::Start(0)).unwrap();
+
+        // read again
+        let mut buf_again = vec![0; 2];
+        file.read(&mut buf_again).unwrap();
+        assert_eq!(buf_again, b"12");
+
+        // read once more
+        file.seek(std::io::SeekFrom::Start(7)).unwrap();
+
+        let mut buf_once_more = vec![0; 2];
+        file.read(&mut buf_once_more).unwrap();
+        assert_eq!(buf_once_more, b"89");
     });
 }
