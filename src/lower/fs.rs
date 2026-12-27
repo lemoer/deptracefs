@@ -1,6 +1,8 @@
 
 use std::ops::Deref;
+use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
 use std::ptr;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -31,9 +33,12 @@ use fuser::ReplyEntry;
 use fuser::Request;
 
 use fuser::WriteFlags;
+use nix::fcntl::OFlag;
 use nix::sys::stat;
+use nix::sys::stat::Mode;
 
 use crate::action::Action;
+use crate::basic_types::LowerInodeId;
 use crate::lower::file_handler::FileHandler;
 use crate::lower::file_types::passthrough_file::NixResult;
 use crate::lower::file_types::passthrough_file::PassthroughFile;
@@ -43,6 +48,7 @@ use crate::lower::file_types::passthrough_file::passthrough_link;
 use crate::lower::file_types::passthrough_file::passthrough_readlink;
 use crate::lower::file_types::passthrough_file::passthrough_rename;
 use crate::lower::file_types::passthrough_file::passthrough_rmdir;
+use crate::lower::file_types::passthrough_file::passthrough_symlink;
 use crate::lower::open_files::OpenFiles;
 
 thread_local! {
@@ -680,5 +686,62 @@ where
             Ok(target) => reply.data(target.as_bytes()),
             Err(errno) => reply.error(Errno::from_i32(errno as i32)),
         };
+    }
+
+    fn symlink(
+        &self,
+        req: &Request,
+        parent: INodeNo,
+        link_name: &OsStr,
+        target: &Path,
+        reply: ReplyEntry,
+    ) {
+        self.assert_same_rights(req, parent);
+
+        let Some(parent_fh) = self.get_passthrough_fh(parent) else {
+            reply.error(Errno::ENOTSUP);
+            return;
+        };
+
+        let res = passthrough_symlink(target, &parent_fh, link_name);
+
+        parent_fh.view.process_action(
+            Action::CreateSymbolicLink {
+                location: parent_fh.child_location(link_name),
+                target: target.to_path_buf(),
+                result: nix_res_to_i32_result(res.link_res()),
+            }
+        );
+
+        match res {
+            PassthroughLinkResult::LinkSucceeded(stat_res) => {
+                let stat = self.expect_success(stat_res, "symlink()->stat()");
+
+                let lower_id = &LowerInodeId::from_stat_result(&stat);
+                // TODO: actually, we most likely will never need a path_fd to this...
+                //       We should check this and potentially rework?
+                // TODO: If we need a path fd, we should put it into passthrough_symlink,
+                //       since it could be racy otherwise, since the parent_fh.file lock
+                //       is not held here anymore.
+                let maybe_path_fd = parent_fh.with_path_fd(|parent_fd| {
+                    nix::fcntl::openat(
+                        parent_fd.as_fd(),
+                        link_name,
+                        OFlag::O_PATH | OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW,
+                        Mode::empty()
+                    )
+                });
+
+                let path_fd = self.expect_success(maybe_path_fd, "symlink()->openat()");
+
+                let symlink_fh =parent_fh.view.ensure_child_handler(path_fd, lower_id);
+
+                let attr = stat_to_fuser_stat(&symlink_fh.ino(), &stat);
+                reply.entry(&TTL, &attr, fuser::Generation(0));
+            }
+            PassthroughLinkResult::LinkError(errno) => {
+                reply.error(Errno::from_i32(errno as i32))
+            }
+        }
     }
 }

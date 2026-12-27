@@ -195,6 +195,7 @@ fn dir_tree_change(dir_tree: &DirectoryTree, action: &Action) {
         Action::Write { .. } => (),
         Action::Hardlink { .. } => (),
         Action::ReadSymbolicLink { .. } => (),
+        Action::CreateSymbolicLink { .. } => (),
     };
 }
 
@@ -233,6 +234,7 @@ fn new_file_discovery(action: &Action) -> Option<FileLocationInfo> {
         Action::Write { .. } => None,
         Action::RemoveDirectory { .. } => None,
         Action::ReadSymbolicLink { .. } => None,
+        Action::CreateSymbolicLink { .. } => None,
     }
 }
 

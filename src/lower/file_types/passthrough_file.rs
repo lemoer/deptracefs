@@ -3,6 +3,7 @@ use std::ffi::OsString;
 use std::os::fd::AsFd;
 use std::os::fd::AsRawFd;
 use std::os::fd::OwnedFd;
+use std::path::Path;
 use std::ptr;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -106,7 +107,7 @@ impl PassthroughFile {
     // accessing the mapping. Furthermore, it is noted that the fd only has
     // O_PATH, so it cannot be used for operations that require read/write
     // access to the file, like reading or writing.
-    fn with_path_fd<F, R>(&self, f: F) -> R
+    pub fn with_path_fd<F, R>(&self, f: F) -> R
     where
         F: FnOnce(&OwnedFd) -> R,
     {
@@ -177,6 +178,10 @@ impl PassthroughFile {
 
     pub fn lower_id(&self) -> LowerInodeId {
         self.file.lower_id.clone()
+    }
+
+    pub fn ino(&self) -> INodeNo {
+        self.ino
     }
 }
 
@@ -848,5 +853,32 @@ pub fn passthrough_readlink(
             fd,
             ""
         )
+    })
+}
+
+pub fn passthrough_symlink(
+    target: &Path,
+    parent_fh: &Arc<PassthroughFile>,
+    link_name: &OsStr
+) -> PassthroughLinkResult {
+    parent_fh.with_path_fd(|parent_fd| {
+        let link_res = nix::unistd::symlinkat(
+            target,
+            parent_fd,
+            link_name
+        );
+
+        if let Err(err) = link_res {
+            return PassthroughLinkResult::LinkError(err);
+        }
+
+        let stat_res: Result<libc::stat, NixErrno>
+            = nix::sys::stat::fstatat(
+                parent_fd,
+                link_name,
+                AtFlags::AT_SYMLINK_NOFOLLOW
+            );
+
+        PassthroughLinkResult::LinkSucceeded(stat_res)
     })
 }

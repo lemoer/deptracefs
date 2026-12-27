@@ -252,3 +252,18 @@ fn simple_readlink_test() {
         assert_eq!(res, path::PathBuf::from(target));
     });
 }
+
+#[test]
+fn simple_symlink_test() {
+    with_test_fs(|lower, mount_a, mount_b| {
+        let target = "foo";
+        let link = "foo_link";
+
+        write_file(&lower.join(target), "42\n");
+
+        std::os::unix::fs::symlink(target, &mount_a.join(link)).unwrap();
+
+        let res = std::fs::read_link(&mount_b.join(link)).unwrap();
+        assert_eq!(res, path::PathBuf::from(target));
+    });
+}

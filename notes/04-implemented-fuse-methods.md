@@ -17,11 +17,11 @@
 - rename()
 - rmdir()
 - readlink()
+- symlink()
 
 ## Not implemented yet
 
 - mknod()
-- symlink()
 - flush()
 - fsync()
 - fsyncdir()
