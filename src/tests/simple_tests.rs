@@ -238,7 +238,7 @@ fn simple_remove_directory_test() {
 
 #[test]
 fn simple_readlink_test() {
-    with_test_fs(|lower, mount_a, mount_b| {
+    with_test_fs(|lower, _, mount_b| {
         let target = "foo";
         let link = "foo_link";
 
