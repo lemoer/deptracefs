@@ -15,12 +15,12 @@
 - mkdir()
 - link()
 - rename()
+- rmdir()
 
 ## Not implemented yet
 
 - readlink()
 - mknod()
-- rmdir()
 - symlink()
 - flush()
 - fsync()
