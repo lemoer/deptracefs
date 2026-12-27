@@ -196,6 +196,7 @@ fn dir_tree_change(dir_tree: &DirectoryTree, action: &Action) {
         Action::Hardlink { .. } => (),
         Action::ReadSymbolicLink { .. } => (),
         Action::CreateSymbolicLink { .. } => (),
+        Action::MakeNode { .. } => (), // mknod() does not allow directory creation according to man 2 mknod
     };
 }
 
@@ -216,6 +217,10 @@ fn new_file_discovery(action: &Action) -> Option<FileLocationInfo> {
         } | Action::MakeDirectory {
             location,
             result: Ok(file_lower_id)
+        } | Action::MakeNode {
+            location,
+            result: Ok(file_lower_id),
+            kind: _, // TODO: potentially handle different file types separately?
         } => {
             Some(FileLocationInfo {
                 location: location.clone(),
@@ -225,6 +230,7 @@ fn new_file_discovery(action: &Action) -> Option<FileLocationInfo> {
         Action::Lookup { .. } => None, // Fall through for failed lookups
         Action::Create { .. } => None, // Fall through for failed creates
         Action::MakeDirectory { .. } => None, // Fall through for failed dir cr.
+        Action::MakeNode { result: Err(_), .. } => None, // Fall through for failed node creation
         Action::Hardlink { .. } => None, // File is already existing, so it has a FileRef already
         Action::Rename { .. } => None,   // File is already existing, so it has a FileRef already
         Action::SetAttributes { .. } => None,

@@ -36,15 +36,17 @@ use fuser::WriteFlags;
 use nix::fcntl::OFlag;
 use nix::sys::stat;
 use nix::sys::stat::Mode;
+use nix::sys::stat::SFlag;
 
 use crate::action::Action;
 use crate::basic_types::LowerInodeId;
 use crate::lower::file_handler::FileHandler;
 use crate::lower::file_types::passthrough_file::NixResult;
 use crate::lower::file_types::passthrough_file::PassthroughFile;
-use crate::lower::file_types::passthrough_file::PassthroughLinkResult;
+use crate::lower::file_types::passthrough_file::OpResultWithAdditionalStat;
 use crate::lower::file_types::passthrough_file::name_to_string;
 use crate::lower::file_types::passthrough_file::passthrough_link;
+use crate::lower::file_types::passthrough_file::passthrough_mknod;
 use crate::lower::file_types::passthrough_file::passthrough_readlink;
 use crate::lower::file_types::passthrough_file::passthrough_rename;
 use crate::lower::file_types::passthrough_file::passthrough_rmdir;
@@ -95,8 +97,8 @@ const STATS_PER_THREAD_ATTR: FileAttr = FileAttr {
     blksize: 512,
 };
 
-pub fn stat_to_fuser_kind(stat: &stat::FileStat) -> FileType {
-    let kind = stat::SFlag::from_bits_truncate(stat.st_mode) & stat::SFlag::S_IFMT;
+pub fn mode_to_fuser_kind(mode: u32) -> FileType {
+    let kind = stat::SFlag::from_bits_truncate(mode) & stat::SFlag::S_IFMT;
 
     match kind {
         stat::SFlag::S_IFIFO => FileType::NamedPipe,
@@ -119,7 +121,7 @@ pub fn stat_to_fuser_stat(fuse_ino: &INodeNo, stat: &stat::FileStat) -> FileAttr
         mtime: UNIX_EPOCH + Duration::from_secs(stat.st_mtime as u64),
         ctime: UNIX_EPOCH + Duration::from_secs(stat.st_ctime as u64),
         crtime: UNIX_EPOCH, // Not available in nix::sys::stat::FileStat
-        kind: stat_to_fuser_kind(stat),
+        kind: mode_to_fuser_kind(stat.st_mode),
         perm: (stat.st_mode & 0o7777) as u16,
         nlink: stat.st_nlink as u32,
         uid: stat.st_uid,
@@ -257,6 +259,19 @@ where
             return Err(Errno::EXDEV);
         }
         Ok((fh1, fh2))
+    }
+
+    fn op_stat_res_to_res_with_lower_id(
+        &self,
+        res: &OpResultWithAdditionalStat,
+    ) -> Result<LowerInodeId, i32> {
+        match res {
+            OpResultWithAdditionalStat::OpSucceeded(stat_res) => {
+                let stat = self.expect_success(stat_res.clone(), "stat()");
+                Ok(LowerInodeId::from_stat_result(&stat))
+            }
+            OpResultWithAdditionalStat::OpError(errno) => Err(errno.clone() as i32),
+        }
     }
 }
 
@@ -575,19 +590,19 @@ where
             Action::Hardlink {
                 file: fh.lower_id(),
                 new_location: newparent_fh.child_location(newname),
-                result: nix_res_to_i32_result(res.link_res()),
+                result: nix_res_to_i32_result(res.op_res()),
             }
         );
 
         match res {
-            PassthroughLinkResult::LinkSucceeded(
+            OpResultWithAdditionalStat::OpSucceeded(
                 stat_res
             ) => {
                 let stat = self.expect_success(stat_res, "stat");
                 let attr = stat_to_fuser_stat(&ino, &stat);
                 reply.entry(&TTL, &attr, fuser::Generation(0));
             }
-            PassthroughLinkResult::LinkError(errno) => {
+            OpResultWithAdditionalStat::OpError(errno) => {
                 reply.error(Errno::from_i32(errno as i32));
                 return;
             }
@@ -709,12 +724,12 @@ where
             Action::CreateSymbolicLink {
                 location: parent_fh.child_location(link_name),
                 target: target.to_path_buf(),
-                result: nix_res_to_i32_result(res.link_res()),
+                result: nix_res_to_i32_result(res.op_res()),
             }
         );
 
         match res {
-            PassthroughLinkResult::LinkSucceeded(stat_res) => {
+            OpResultWithAdditionalStat::OpSucceeded(stat_res) => {
                 let stat = self.expect_success(stat_res, "symlink()->stat()");
 
                 let lower_id = &LowerInodeId::from_stat_result(&stat);
@@ -739,7 +754,69 @@ where
                 let attr = stat_to_fuser_stat(&symlink_fh.ino(), &stat);
                 reply.entry(&TTL, &attr, fuser::Generation(0));
             }
-            PassthroughLinkResult::LinkError(errno) => {
+            OpResultWithAdditionalStat::OpError(errno) => {
+                reply.error(Errno::from_i32(errno as i32))
+            }
+        }
+    }
+
+    fn mknod(
+        &self,
+        req: &Request,
+        parent: INodeNo,
+        name: &OsStr,
+        mode: u32,
+        umask: u32,
+        rdev: u32,
+        reply: ReplyEntry,
+    ) {
+        self.assert_same_rights(req, parent);
+
+        let Some(parent_fh) = self.get_passthrough_fh(parent) else {
+            reply.error(Errno::ENOTSUP);
+            return;
+        };
+
+        let kind_sflag = SFlag::from_bits_truncate(mode);
+
+        let res = passthrough_mknod(&parent_fh, name, kind_sflag, mode, umask, rdev);
+
+        parent_fh.view.process_action(
+            Action::MakeNode {
+                location: parent_fh.child_location(name),
+                kind: mode_to_fuser_kind(mode),
+                result: self.op_stat_res_to_res_with_lower_id(&res),
+            }
+        );
+
+        match res {
+            OpResultWithAdditionalStat::OpSucceeded(stat_res) => {
+                let stat = self.expect_success(stat_res, "mknod()->stat()");
+
+                let lower_id = &LowerInodeId::from_stat_result(&stat);
+                // TODO: actually, we most likely will never need a path_fd to this (in some cases?)...
+                //       We should check this and potentially rework?
+                // TODO: If we need a path fd, we should put it into passthrough_mknod,
+                //       since it could be racy otherwise, since the parent_fh.file lock
+                //       is not held here anymore.
+                let maybe_path_fd = parent_fh.with_path_fd(|parent_fd| {
+                    nix::fcntl::openat(
+                        parent_fd.as_fd(),
+                        name,
+                        OFlag::O_PATH | OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW,
+                        Mode::empty()
+                    )
+                });
+
+                let path_fd = self.expect_success(maybe_path_fd, "mknod()->openat()");
+
+                let mknod_fh =parent_fh.view.ensure_child_handler(path_fd, lower_id);
+
+                let attr = stat_to_fuser_stat(&mknod_fh.ino(), &stat); // TODO: Replace INodeNo(0) with actual inode number if available
+                reply.entry(&TTL, &attr, fuser::Generation(0));
+            }
+
+            OpResultWithAdditionalStat::OpError(errno) => {
                 reply.error(Errno::from_i32(errno as i32))
             }
         }

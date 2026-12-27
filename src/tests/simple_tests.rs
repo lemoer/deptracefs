@@ -1,4 +1,5 @@
 use crate::lower::factory::init_fs;
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::{assert_matches, io, path};
 use std::path::Path;
 use tempfile;
@@ -265,5 +266,49 @@ fn simple_symlink_test() {
 
         let res = std::fs::read_link(&mount_b.join(link)).unwrap();
         assert_eq!(res, path::PathBuf::from(target));
+    });
+}
+
+#[test]
+fn simple_mknod_regular_file() {
+    with_test_fs(|lower, mount_a, mount_b| {
+        let name = "foo.txt";
+
+        nix::sys::stat::mknod(
+            &mount_a.join(name),
+            nix::sys::stat::SFlag::S_IFREG,
+            nix::sys::stat::Mode::from_bits_truncate(0o644),
+            0
+        ).unwrap();
+
+        should_exist(&mount_a.join(name));
+        should_exist(&mount_b.join(name));
+        should_exist(&lower.join(name));
+
+        let meta = std::fs::metadata(&mount_b.join(name)).unwrap();
+        assert!(meta.file_type().is_file());
+        assert_eq!(meta.mode(), 0o100644);
+    });
+}
+
+#[test]
+fn simple_mknod_char_device() {
+    with_test_fs(|lower, mount_a, mount_b| {
+        let name = "foo_char";
+
+        nix::sys::stat::mknod(
+            &mount_a.join(name),
+            nix::sys::stat::SFlag::S_IFCHR,
+            nix::sys::stat::Mode::from_bits_truncate(0o644),
+            0
+        ).unwrap();
+
+        should_exist(&mount_a.join(name));
+        should_exist(&mount_b.join(name));
+        should_exist(&lower.join(name));
+
+        let meta = std::fs::metadata(&mount_b.join(name)).unwrap();
+        assert!(meta.file_type().is_char_device());
+        assert_eq!(meta.mode(), 0o20644);
     });
 }

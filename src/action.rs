@@ -71,6 +71,7 @@ pub enum Action {
     RemoveDirectory { location: Location<LID>, result: OkOrErrno },
     CreateSymbolicLink { location: Location<LID>, target: std::path::PathBuf, result: OkOrErrno },
     ReadSymbolicLink { file: LID, result: OrErrno<String> },
+    MakeNode { location: Location<LID>, kind: fuser::FileType, result: OrErrno<LID> },
 }
 
 impl fmt::Display for Action {
@@ -114,6 +115,9 @@ impl fmt::Display for Action {
             }
             Action::CreateSymbolicLink { location, target, result } => {
                 write!(f, "CreateSymbolicLink {{ location: {}, target: {:?} }} -> {:?}", location.lower_repr(), target, result)
+            }
+            Action::MakeNode { location, kind, result } => {
+                write!(f, "MakeNode {{ location: {}, kind: {:?} }} -> {:?}", location.lower_repr(), kind, result)
             }
         }
     }

@@ -23,6 +23,7 @@ use nix::libc;
 use nix::libc::mode_t;
 use nix::sys::stat;
 use nix::sys::stat::Mode;
+use nix::sys::stat::SFlag;
 use nix::sys::stat::futimens;
 use nix::unistd::Gid;
 use nix::unistd::Uid;
@@ -31,6 +32,7 @@ use nix::unistd::fchownat;
 use nix::unistd::ftruncate;
 
 use crate::lower::context::FileData;
+use crate::lower::fs::stat_to_fuser_stat;
 use crate::lower::view::View;
 use crate::basic_types::Location;
 
@@ -39,8 +41,7 @@ use crate::action::LookupOkResult;
 use crate::basic_types::LowerInodeId;
 use crate::helper::maybe_timeornow_to_timespec;
 use crate::lower::fs::TTL;
-use crate::lower::fs::stat_to_fuser_kind;
-use crate::lower::fs::stat_to_fuser_stat;
+use crate::lower::fs::mode_to_fuser_kind;
 use crate::lower::file_handler::FileHandler;
 use crate::lower::file_types::static_dir::GetAttr;
 
@@ -151,7 +152,7 @@ impl PassthroughFile {
             );
         let ino = child_handler.ino;
 
-        let file_type = stat_to_fuser_kind(&stat);
+        let file_type = mode_to_fuser_kind(stat.st_mode);
 
         self.view.process_action(
             Action::Lookup {
@@ -264,7 +265,7 @@ impl FileHandler for PassthroughFile {
                   )
                   .expect("Failed to resolve child inode.");
 
-            let fuser_kind = stat_to_fuser_kind(&stat_result);
+            let fuser_kind = mode_to_fuser_kind(stat_result.st_mode);
 
             if reply.add(fuse_ino, offset_of_next_entry as u64,
                          fuser_kind, name) {
@@ -752,16 +753,16 @@ impl GetAttr for SimpleInodeAccessHandleGetAttr {
 
 pub type NixResult<T> = Result<T, NixErrno>;
 
-pub enum PassthroughLinkResult {
-    LinkError(NixErrno),
-    LinkSucceeded(NixResult<libc::stat>),
+pub enum OpResultWithAdditionalStat {
+    OpError(NixErrno),
+    OpSucceeded(NixResult<libc::stat>),
 }
 
-impl PassthroughLinkResult {
-    pub fn link_res(&self) -> NixResult<()> {
+impl OpResultWithAdditionalStat {
+    pub fn op_res(&self) -> NixResult<()> {
         match self {
-            PassthroughLinkResult::LinkSucceeded(_) => Ok(()),
-            PassthroughLinkResult::LinkError(errno)
+            OpResultWithAdditionalStat::OpSucceeded(_) => Ok(()),
+            OpResultWithAdditionalStat::OpError(errno)
                 => Err(errno.to_owned()),
         }
     }
@@ -771,7 +772,7 @@ pub fn passthrough_link(
     fh: &Arc<PassthroughFile>,
     newparent_fh: &Arc<PassthroughFile>,
     newname: &OsStr
-) -> PassthroughLinkResult {
+) -> OpResultWithAdditionalStat {
     fh.with_path_fd(|fd| {
         newparent_fh.with_path_fd(|newparent_fd| {
             let link_res = nix::unistd::linkat(
@@ -783,13 +784,13 @@ pub fn passthrough_link(
             );
 
             if let Err(err) = link_res {
-                return PassthroughLinkResult::LinkError(err);
+                return OpResultWithAdditionalStat::OpError(err);
             }
 
             let stat_res: Result<libc::stat, NixErrno>
                 = nix::sys::stat::fstat(fd);
 
-            PassthroughLinkResult::LinkSucceeded(stat_res)
+            OpResultWithAdditionalStat::OpSucceeded(stat_res)
         })
     })
 }
@@ -860,7 +861,7 @@ pub fn passthrough_symlink(
     target: &Path,
     parent_fh: &Arc<PassthroughFile>,
     link_name: &OsStr
-) -> PassthroughLinkResult {
+) -> OpResultWithAdditionalStat {
     parent_fh.with_path_fd(|parent_fd| {
         let link_res = nix::unistd::symlinkat(
             target,
@@ -869,7 +870,7 @@ pub fn passthrough_symlink(
         );
 
         if let Err(err) = link_res {
-            return PassthroughLinkResult::LinkError(err);
+            return OpResultWithAdditionalStat::OpError(err);
         }
 
         let stat_res: Result<libc::stat, NixErrno>
@@ -879,6 +880,40 @@ pub fn passthrough_symlink(
                 AtFlags::AT_SYMLINK_NOFOLLOW
             );
 
-        PassthroughLinkResult::LinkSucceeded(stat_res)
+        OpResultWithAdditionalStat::OpSucceeded(stat_res)
+    })
+}
+
+pub fn passthrough_mknod(
+    parent_fh: &Arc<PassthroughFile>,
+    name: &OsStr,
+    kind: SFlag,
+    mode: u32,
+    umask: u32,
+    rdev: u32
+) -> OpResultWithAdditionalStat {
+    parent_fh.with_path_fd(|parent_fd| {
+        let perm = Mode::from_bits_truncate(mode & !umask);
+
+        let mknod_res = nix::sys::stat::mknodat(
+            parent_fd,
+            name,
+            kind,
+            perm,
+            rdev as u64
+        );
+
+        if let Err(err) = mknod_res {
+            return OpResultWithAdditionalStat::OpError(err);
+        }
+
+        let stat_res: Result<libc::stat, NixErrno>
+            = nix::sys::stat::fstatat(
+                parent_fd,
+                name,
+                AtFlags::AT_SYMLINK_NOFOLLOW
+            );
+
+        OpResultWithAdditionalStat::OpSucceeded(stat_res)
     })
 }

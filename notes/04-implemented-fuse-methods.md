@@ -18,10 +18,10 @@
 - rmdir()
 - readlink()
 - symlink()
+- mknod()
 
 ## Not implemented yet
 
-- mknod()
 - flush()
 - fsync()
 - fsyncdir()
