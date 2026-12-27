@@ -25,7 +25,6 @@ use nix::libc::mode_t;
 use nix::sys::stat;
 use nix::sys::stat::Mode;
 use nix::sys::stat::SFlag;
-use nix::sys::stat::futimens;
 use nix::unistd::Gid;
 use nix::unistd::Uid;
 use nix::unistd::UnlinkatFlags;
@@ -65,6 +64,21 @@ fn open_path_fd(source_fd: &OwnedFd) -> nix::Result<OwnedFd> {
     )
 }
 
+fn open_owned_fd(
+    fd: &OwnedFd,
+    oflag: OFlag,
+    mode: Mode
+) -> nix::Result<OwnedFd> {
+    let path = format!("/proc/self/fd/{}", fd.as_raw_fd());
+
+    let result = nix::fcntl::open(
+        path.as_str(),
+        oflag | OFlag::O_CLOEXEC,
+        mode,
+    );
+    result
+}
+
 #[derive(Clone)]
 pub struct PassthroughFile {
     ino: INodeNo,
@@ -83,22 +97,6 @@ impl PassthroughFile {
             ino: ino,
             view: view,
         }
-    }
-
-    fn open_owned_fd(
-        &self,
-        oflag: OFlag,
-        mode: Mode
-    ) -> nix::Result<OwnedFd> {
-        let fd = self.file.fd.lock().unwrap();
-        let path = format!("/proc/self/fd/{}", fd.as_raw_fd());
-
-        let result = nix::fcntl::open(
-            path.as_str(),
-            oflag | OFlag::O_CLOEXEC,
-            mode,
-        );
-        result
     }
 
     // with_path_fd() allows to perform short operations on the path fd
@@ -234,9 +232,12 @@ impl FileHandler for PassthroughFile {
             }
         }
 
-        let maybe_fd = self.open_owned_fd(
+        let fd_lock = self.file.fd.lock().unwrap();
+        let maybe_fd = open_owned_fd(
+            &fd_lock,
             OFlag::O_DIRECTORY, Mode::empty()
         );
+        drop(fd_lock);
 
         let dir_fd1 = match maybe_fd {
             Ok(fd) => fd,
@@ -408,8 +409,9 @@ impl FileHandler for PassthroughFile {
         reply: fuser::ReplyOpen,
     ) {
         let open_flags = OFlag::from_bits_truncate(flags.0);
+        let file_lock = self.file.fd.lock().unwrap();
         let res
-            = self.open_owned_fd(open_flags, Mode::empty());
+            = open_owned_fd(&file_lock, open_flags, Mode::empty());
 
         let owned_fd = match res {
             Ok(fd) => fd,
@@ -534,20 +536,8 @@ impl FileHandler for PassthroughFile {
         _flags: Option<fuser::BsdFileFlags>, // only used in macos
         reply: ReplyAttr,
     ) {
-        // O_RDONLY works for files and directories and is sufficient
-        // for chmod, chown, and futimens.
-        let maybe_fd
-            = self.open_owned_fd(
-                nix::fcntl::OFlag::O_RDONLY, Mode::empty());
-
-        let fd = match maybe_fd {
-            Ok(fd) => fd,
-            Err(e) => {
-                println!("setattr: Failed to open inode {}: {}", ino.0, e);
-                reply.error(Errno::from_i32(e as i32));
-                panic!("HANDLE THIS WITH ACTION");
-            }
-        };
+        let fd_lock = self.file.fd.lock().unwrap();
+        let fd = fd_lock.as_fd();
 
         // chmod
         if let Some(mode) = mode {
@@ -598,11 +588,25 @@ impl FileHandler for PassthroughFile {
 
         // futimens
         if atime.is_some() || mtime.is_some() {
-            let result = futimens(
-                fd.as_fd(),
-                &maybe_timeornow_to_timespec(atime),
-                &maybe_timeornow_to_timespec(mtime)
-            );
+            // nix does not allow AT_EMPTY_PATH
+            let result = unsafe {
+                let atime = maybe_timeornow_to_timespec(atime);
+                let mtime = maybe_timeornow_to_timespec(mtime);
+
+                let times: [libc::timespec; 2] = [*atime.as_ref(), *mtime.as_ref()];
+
+                let raw_res = libc::utimensat(
+                    fd.as_fd().as_raw_fd(),
+                    c"".as_ptr(),
+                    &times[0],
+                    AtFlags::AT_SYMLINK_NOFOLLOW.bits() | AtFlags::AT_EMPTY_PATH.bits(),
+                );
+                if raw_res == 0 {
+                    Ok(())
+                } else {
+                    Err(nix::errno::Errno::last())
+                }
+            };
 
             if let Err(e) = result {
                 println!("setattr: Failed to futimens inode {}: {}", ino.0, e);
@@ -614,8 +618,11 @@ impl FileHandler for PassthroughFile {
         // ftruncate
         if let Some(size) = size {
             let maybe_writable_fd
-                = self.open_owned_fd(
-                    nix::fcntl::OFlag::O_WRONLY, Mode::empty());
+                = open_owned_fd(
+                    &fd_lock,
+                    nix::fcntl::OFlag::O_WRONLY,
+                    Mode::empty()
+                );
 
             let writable_fd =match maybe_writable_fd {
                 Ok(fd) => fd,
