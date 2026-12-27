@@ -16,10 +16,10 @@
 - link()
 - rename()
 - rmdir()
+- readlink()
 
 ## Not implemented yet
 
-- readlink()
 - mknod()
 - symlink()
 - flush()

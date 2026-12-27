@@ -1,5 +1,5 @@
 use crate::lower::factory::init_fs;
-use std::{assert_matches, io};
+use std::{assert_matches, io, path};
 use std::path::Path;
 use tempfile;
 use std::panic::{
@@ -232,5 +232,23 @@ fn simple_remove_directory_test() {
         should_not_exist(&mount_a.join(dir));
         should_not_exist(&mount_b.join(dir));
         should_not_exist(&lower.join(dir));
+    });
+}
+
+#[test]
+fn simple_readlink_test() {
+    with_test_fs(|lower, mount_a, mount_b| {
+        let target = "foo";
+        let link = "foo_link";
+
+        write_file(&lower.join(target), "42\n");
+
+        // by creating a symlink in the lower, we are indepentent of the symlink() implementation in the FUSE layer
+        std::os::unix::fs::symlink(target, &lower.join(link)).unwrap();
+
+        // readlink
+        let res = std::fs::read_link(&mount_b.join(link)).unwrap();
+
+        assert_eq!(res, path::PathBuf::from(target));
     });
 }

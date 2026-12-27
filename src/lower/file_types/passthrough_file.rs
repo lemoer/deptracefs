@@ -1,4 +1,5 @@
 
+use std::ffi::OsString;
 use std::os::fd::AsFd;
 use std::os::fd::AsRawFd;
 use std::os::fd::OwnedFd;
@@ -48,7 +49,7 @@ use std::os::unix::ffi::OsStrExt;
 use fuser::Errno;
 use nix::errno::Errno as NixErrno;
 
-fn name_to_string(name: &OsStr) -> String {
+pub fn name_to_string(name: &OsStr) -> String {
     name.to_string_lossy().to_string()
 }
 
@@ -121,7 +122,7 @@ impl PassthroughFile {
             let path_fd = nix::fcntl::openat(
                 parent_fd.as_fd(),
                 name,
-                OFlag::O_PATH | OFlag::O_CLOEXEC,
+                OFlag::O_PATH | OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW,
                 Mode::empty()
             )?;
 
@@ -837,4 +838,15 @@ pub fn passthrough_rmdir(
         name,
         UnlinkatFlags::RemoveDir
     )
+}
+
+pub fn passthrough_readlink(
+    fh: &Arc<PassthroughFile>
+) -> NixResult<OsString> {
+    fh.with_path_fd(|fd| {
+        nix::fcntl::readlinkat(
+            fd,
+            ""
+        )
+    })
 }

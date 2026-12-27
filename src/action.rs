@@ -69,6 +69,7 @@ pub enum Action {
     Hardlink { file: LID, new_location: Location<LID>, result: OkOrErrno },
     Rename { old_location: Location<LID>, new_location: Location<LID>, result: OkOrErrno },
     RemoveDirectory { location: Location<LID>, result: OkOrErrno },
+    ReadSymbolicLink { file: LID, result: OrErrno<String> },
 }
 
 impl fmt::Display for Action {
@@ -106,6 +107,9 @@ impl fmt::Display for Action {
             }
             Action::Hardlink { file, new_location: newlocation, result } => {
                 write!(f, "Hardlink {{ file: {}, newlocation: {} }} -> {:?}", file.lower_repr(), newlocation.lower_repr(), result)
+            }
+            Action::ReadSymbolicLink { file, result } => {
+                write!(f, "ReadLink {{ file: {} }} -> {:?}", file.lower_repr(), result)
             }
         }
     }

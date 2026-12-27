@@ -1,5 +1,6 @@
 
 use std::ops::Deref;
+use std::os::unix::ffi::OsStrExt;
 use std::ptr;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -37,7 +38,9 @@ use crate::lower::file_handler::FileHandler;
 use crate::lower::file_types::passthrough_file::NixResult;
 use crate::lower::file_types::passthrough_file::PassthroughFile;
 use crate::lower::file_types::passthrough_file::PassthroughLinkResult;
+use crate::lower::file_types::passthrough_file::name_to_string;
 use crate::lower::file_types::passthrough_file::passthrough_link;
+use crate::lower::file_types::passthrough_file::passthrough_readlink;
 use crate::lower::file_types::passthrough_file::passthrough_rename;
 use crate::lower::file_types::passthrough_file::passthrough_rmdir;
 use crate::lower::open_files::OpenFiles;
@@ -121,9 +124,9 @@ pub fn stat_to_fuser_stat(fuse_ino: &INodeNo, stat: &stat::FileStat) -> FileAttr
     }
 }
 
-fn nix_res_to_i32_result(res: Result<(), nix::Error>) -> Result<(), i32> {
+fn nix_res_to_i32_result<T>(res: Result<T, nix::Error>) -> Result<T, i32> {
     match res {
-        Ok(()) => Ok(()),
+        Ok(v) => Ok(v),
         Err(e) => Err(e as i32),
     }
 }
@@ -649,5 +652,33 @@ where
             Ok(_) => reply.ok(),
             Err(errno) => reply.error(Errno::from_i32(errno as i32)),
         }
+    }
+
+    fn readlink(
+        &self,
+        req: &Request,
+        ino: INodeNo,
+        reply: ReplyData
+    ) {
+        self.assert_same_rights(req, ino);
+
+        let Some(fh) = self.get_passthrough_fh(ino) else {
+            reply.error(Errno::ENOTSUP);
+            return;
+        };
+
+        let res = passthrough_readlink(&fh);
+
+        fh.view.process_action(
+            Action::ReadSymbolicLink {
+                file: fh.lower_id(),
+                result: nix_res_to_i32_result(res.clone()).map(|s| name_to_string(&s)),
+            }
+        );
+
+        match res {
+            Ok(target) => reply.data(target.as_bytes()),
+            Err(errno) => reply.error(Errno::from_i32(errno as i32)),
+        };
     }
 }
