@@ -724,7 +724,7 @@ where
             Action::CreateSymbolicLink {
                 location: parent_fh.child_location(link_name),
                 target: target.to_path_buf(),
-                result: nix_res_to_i32_result(res.op_res()),
+                result: self.op_stat_res_to_res_with_lower_id(&res),
             }
         );
 

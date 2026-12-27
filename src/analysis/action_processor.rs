@@ -1,6 +1,7 @@
 
 use std::collections::HashMap;
 
+use crate::action::Action::CreateSymbolicLink;
 use crate::analysis::file_id::FileIDGenerator;
 use crate::analysis::file_id::FileRef;
 use std::sync::Arc;
@@ -221,6 +222,10 @@ fn new_file_discovery(action: &Action) -> Option<FileLocationInfo> {
             location,
             result: Ok(file_lower_id),
             kind: _, // TODO: potentially handle different file types separately?
+        } | CreateSymbolicLink {
+            location,
+            target: _,
+            result: Ok(file_lower_id),
         } => {
             Some(FileLocationInfo {
                 location: location.clone(),
@@ -231,6 +236,7 @@ fn new_file_discovery(action: &Action) -> Option<FileLocationInfo> {
         Action::Create { .. } => None, // Fall through for failed creates
         Action::MakeDirectory { .. } => None, // Fall through for failed dir cr.
         Action::MakeNode { result: Err(_), .. } => None, // Fall through for failed node creation
+        Action::CreateSymbolicLink { result: Err(_), .. } => None, // Fall through for failed symlink creation
         Action::Hardlink { .. } => None, // File is already existing, so it has a FileRef already
         Action::Rename { .. } => None,   // File is already existing, so it has a FileRef already
         Action::SetAttributes { .. } => None,
@@ -240,7 +246,6 @@ fn new_file_discovery(action: &Action) -> Option<FileLocationInfo> {
         Action::Write { .. } => None,
         Action::RemoveDirectory { .. } => None,
         Action::ReadSymbolicLink { .. } => None,
-        Action::CreateSymbolicLink { .. } => None,
     }
 }
 

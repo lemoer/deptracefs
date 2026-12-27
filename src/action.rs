@@ -69,7 +69,7 @@ pub enum Action {
     Hardlink { file: LID, new_location: Location<LID>, result: OkOrErrno },
     Rename { old_location: Location<LID>, new_location: Location<LID>, result: OkOrErrno },
     RemoveDirectory { location: Location<LID>, result: OkOrErrno },
-    CreateSymbolicLink { location: Location<LID>, target: std::path::PathBuf, result: OkOrErrno },
+    CreateSymbolicLink { location: Location<LID>, target: std::path::PathBuf, result: OrErrno<LID> },
     ReadSymbolicLink { file: LID, result: OrErrno<String> },
     MakeNode { location: Location<LID>, kind: fuser::FileType, result: OrErrno<LID> },
 }
