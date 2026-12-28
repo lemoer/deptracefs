@@ -331,7 +331,6 @@ impl ActionProcessor for Arc<Mutex<MyActionProcessor>> {
                 });
 
                 let path = self_guard.directory_tree.get_path(location.parent.clone(), location.name.as_str());
-                println!("Path: {:?}", path);
 
                 self_guard.log_access(&user, access_case, action, "LKP: ");
             }
