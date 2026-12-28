@@ -70,6 +70,8 @@ fn open_owned_fd(
     mode: Mode
 ) -> nix::Result<OwnedFd> {
     let path = format!("/proc/self/fd/{}", fd.as_raw_fd());
+    // Remove O_NOFOLLOW from the flags, because proc/self/fd is always a link
+    let oflag = oflag & !OFlag::O_NOFOLLOW;
 
     let result = nix::fcntl::open(
         path.as_str(),
