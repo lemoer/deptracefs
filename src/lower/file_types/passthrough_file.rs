@@ -364,7 +364,7 @@ impl FileHandler for PassthroughFile {
             &fuser_stat,
             fuser::Generation(0),
             fh,
-            FopenFlags::FOPEN_DIRECT_IO
+            FopenFlags::empty()
         );
     }
 
@@ -426,7 +426,7 @@ impl FileHandler for PassthroughFile {
         let open_files = self.view.open_files.clone();
         let file_handle = open_files.lock().unwrap().insert(owned_fd);
 
-        reply.opened(file_handle, FopenFlags::FOPEN_DIRECT_IO);
+        reply.opened(file_handle, FopenFlags::empty());
     }
 
     fn read(

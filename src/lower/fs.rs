@@ -503,7 +503,9 @@ where
         lock_owner: Option<LockOwner>,
         reply: fuser::ReplyWrite,
     ) {
-        self.assert_same_rights(req, ino);
+        if !write_flags.contains(WriteFlags::FUSE_WRITE_CACHE) {
+            self.assert_same_rights(req, ino);
+        }
 
         let Some(access_handle) = self.inode_mapping.get_file_handler(&ino) else {
             // Static files are read-only, so we don't allow writes to them
